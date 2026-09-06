@@ -253,19 +253,23 @@ func (m *MenuModel) renderPlayerStatsCard() string {
 }
 
 func (m *MenuModel) renderMainMenu() string {
-	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorActive).Render("  NAVIGATION MENU\n"))
-	b.WriteString(lipgloss.NewStyle().Foreground(ColorBorder).Render("  ─────────────────────────────────────────────────────────────\n"))
+	rows := []string{
+		lipgloss.NewStyle().Bold(true).Foreground(ColorActive).Render("  NAVIGATION MENU"),
+		lipgloss.NewStyle().Foreground(ColorBorder).Render("  ─────────────────────────────────────────────────────────────"),
+	}
 
 	for i, item := range m.MenuItems {
 		if i == m.Cursor {
 			arrow := lipgloss.NewStyle().Foreground(ColorGold).Render("▶ ")
-			b.WriteString(fmt.Sprintf("  %s%s\n", arrow, SelectedMenuItemStyle.Render(item)))
+			rows = append(rows, "  "+arrow+SelectedMenuItemStyle.Render(item))
 		} else {
-			b.WriteString(fmt.Sprintf("    %s\n", MenuItemStyle.Render(item)))
+			rows = append(rows, "    "+MenuItemStyle.Render(item))
 		}
 	}
-	return b.String()
+
+	// Joining at the left edge keeps each row anchored at column zero; no
+	// viewport-width style is involved in navigation alignment.
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
 }
 
 func (m *MenuModel) renderLeaderboard() string {

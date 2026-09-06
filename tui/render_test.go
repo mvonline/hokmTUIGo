@@ -34,3 +34,21 @@ func TestVisualLayoutDimensions(t *testing.T) {
 		}
 	}
 }
+
+func TestGameViewFitsCompactAndWideTerminals(t *testing.T) {
+	for _, viewport := range []struct{ width, height int }{
+		{80, 24},
+		{140, 40},
+	} {
+		lb := ranking.NewLeaderboard()
+		gm := NewGameModel(lb, true)
+		gm.Width, gm.Height = viewport.width, viewport.height
+		gm.Match.CurrentRound.DeclareTrump(gm.Match.CurrentRound.Hands[0][0].Suit)
+
+		for _, line := range strings.Split(gm.View(), "\n") {
+			if got := lipgloss.Width(line); got > viewport.width {
+				t.Fatalf("%dx%d viewport has a %d-column line", viewport.width, viewport.height, got)
+			}
+		}
+	}
+}

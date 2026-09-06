@@ -330,9 +330,25 @@ func (gm *GameModel) checkTrickOrRoundStatus() {
 }
 
 func (gm *GameModel) View() string {
-	targetWidth := gm.Width
-	if targetWidth < 105 {
-		targetWidth = 105
+	viewportWidth, viewportHeight := gm.Width, gm.Height
+	if viewportWidth <= 0 {
+		viewportWidth = 110
+	}
+	if viewportHeight <= 0 {
+		viewportHeight = 32
+	}
+
+	// Leave a small gutter around the table, but never render wider than the
+	// terminal. Narrow or short terminals get a purpose-built compact board.
+	targetWidth := viewportWidth - 4
+	if targetWidth > 136 {
+		targetWidth = 136
+	}
+	if targetWidth < 1 {
+		targetWidth = 1
+	}
+	if targetWidth < 98 || viewportHeight < 25 {
+		return gm.renderGameCanvas(gm.renderCompactBoard(targetWidth), viewportWidth, viewportHeight)
 	}
 
 	var b strings.Builder
@@ -344,7 +360,7 @@ func (gm *GameModel) View() string {
 	// Phase 1: Trump Selection Stage ("تعیین حکم")
 	if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection {
 		b.WriteString(gm.renderTrumpSelectionStage(targetWidth))
-		return b.String()
+		return gm.renderGameCanvas(b.String(), viewportWidth, viewportHeight)
 	}
 
 	// Phase 2: Active Trick Arena
@@ -377,6 +393,78 @@ func (gm *GameModel) View() string {
 		b.WriteString("\n")
 	}
 
+	return gm.renderGameCanvas(b.String(), viewportWidth, viewportHeight)
+}
+
+// renderGameCanvas paints every cell in the current viewport. The table is
+// then placed in the middle of that canvas, so its dark background never ends
+// abruptly around the game content.
+func (gm *GameModel) renderGameCanvas(board string, width, height int) string {
+	return lipgloss.Place(
+		width,
+		height,
+		lipgloss.Center,
+		lipgloss.Center,
+		board,
+		lipgloss.WithWhitespaceBackground(ColorBgDark),
+	)
+}
+
+func (gm *GameModel) renderCompactBoard(width int) string {
+	round := gm.Match.CurrentRound
+	var b strings.Builder
+	line := lipgloss.NewStyle().Foreground(ColorCyan).Bold(true)
+	b.WriteString(line.Render("♠  HOKM  ♦"))
+	b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Render(fmt.Sprintf("  Match %d–%d  •  Tricks %d–%d", gm.Match.MatchScore[0], gm.Match.MatchScore[1], round.TricksWon[0], round.TricksWon[1])))
+	b.WriteString("\n\n")
+
+	if round.Phase == game.PhaseTrumpSelection {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorGold).Bold(true).Render("TRUMP SELECTION"))
+		b.WriteString("\n")
+		if round.Hakem == gm.UserSeat {
+			cards := make([]string, 0, len(round.Hands[gm.UserSeat]))
+			for _, c := range round.Hands[gm.UserSeat] {
+				cards = append(cards, c.Styled())
+			}
+			b.WriteString("Your cards: " + strings.Join(cards, " ") + "\n\n")
+			b.WriteString("[1] ♠ Spades   [2] ♥ Hearts\n[3] ♦ Diamonds [4] ♣ Clubs\n")
+			b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Render("Use 1–4 or ←/→ then Enter"))
+		} else {
+			b.WriteString(fmt.Sprintf("%s is choosing Hokm…", gm.PlayerNames[round.Hakem]))
+		}
+		return b.String()
+	}
+
+	trick := round.Current
+	if gm.TrickPause && len(round.Tricks) > 0 {
+		trick = round.Tricks[len(round.Tricks)-1]
+	}
+	cardAt := func(player game.PlayerID) string {
+		if trick != nil && trick.Cards[player] != nil {
+			return trick.Cards[player].Styled()
+		}
+		return "—"
+	}
+	b.WriteString(fmt.Sprintf("N %s (%d)   W %s (%d)\n", gm.PlayerNames[game.Player2], len(round.Hands[game.Player2]), gm.PlayerNames[game.Player3], len(round.Hands[game.Player3])))
+	b.WriteString(fmt.Sprintf("E %s (%d)   You (%d)\n\n", gm.PlayerNames[game.Player1], len(round.Hands[game.Player1]), len(round.Hands[gm.UserSeat])))
+	b.WriteString(lipgloss.NewStyle().Foreground(ColorCyan).Bold(true).Render("CURRENT TRICK"))
+	b.WriteString(fmt.Sprintf("   N %s  W %s  E %s  S %s\n", cardAt(game.Player2), cardAt(game.Player3), cardAt(game.Player1), cardAt(game.Player0)))
+	if gm.TrickPause && trick != nil {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorGold).Bold(true).Render(fmt.Sprintf("✦ %s wins this trick ✦", gm.PlayerNames[trick.Winner])))
+		b.WriteString("\n")
+	}
+	b.WriteString("\n" + lipgloss.NewStyle().Foreground(ColorGold).Bold(true).Render("YOUR HAND") + "\n")
+	for i, c := range round.Hands[gm.UserSeat] {
+		value := c.Styled()
+		if i == gm.SelectedCard {
+			value = lipgloss.NewStyle().Foreground(ColorGold).Bold(true).Render("[" + c.String() + "]")
+		}
+		b.WriteString(value + " ")
+		if (i+1)%7 == 0 {
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString("\n" + lipgloss.NewStyle().Foreground(ColorMuted).Render("←/→ select  •  Enter play  •  Esc menu"))
 	return b.String()
 }
 
@@ -407,7 +495,7 @@ func (gm *GameModel) renderTopHUD(w int) string {
 	}
 
 	hudWidth := 84
-	if w >= 118 {
+	if w >= 132 {
 		hudWidth = 108
 	}
 
@@ -718,7 +806,7 @@ func (gm *GameModel) renderSouthHand() string {
 	b.WriteString(indentLines(pointersRow, 2) + "\n")
 	b.WriteString(indentLines(cardsRow, 2) + "\n")
 
-	if gm.Width < 118 {
+	if gm.Width < 132 {
 		b.WriteString("\n" + indentLines(gm.renderCompactHistoryBar(78), 2) + "\n")
 	}
 
