@@ -24,15 +24,15 @@ type PlayerSignal struct {
 
 // BeliefState models the imperfect information perspective of an AI player.
 type BeliefState struct {
-	Subject       game.PlayerID
-	MyHand        []card.Card
-	TrumpSuit     card.Suit
-	CurrentTrick  *game.Trick
-	PlayedCards   []card.Card
-	VoidSuits     [4][4]bool // VoidSuits[player][suit] == true if player is known to be void
-	TricksWon     [2]int
-	MatchScore    [2]int
-	PartnerSignals []PlayerSignal
+	Subject         game.PlayerID
+	MyHand          []card.Card
+	TrumpSuit       card.Suit
+	CurrentTrick    *game.Trick
+	PlayedCards     []card.Card
+	VoidSuits       [4][4]bool // VoidSuits[player][suit] == true if player is known to be void
+	TricksWon       [2]int
+	MatchScore      [2]int
+	PartnerSignals  []PlayerSignal
 	RemainingTrumps int
 }
 
@@ -124,10 +124,14 @@ func (bs *BeliefState) UnseenCards() []card.Card {
 // 2. NEURAL / REINFORCEMENT LEARNING INTERFACE & FEATURE ENCODER
 // ============================================================================
 
+// LegacyFeatureVectorSize is retained so older checkpoints can be migrated.
+const LegacyFeatureVectorSize = 336
+
 // FeatureVectorSize:
 // 52 (MyHand) + 52 (PlayedCards) + 4*52 (CurrentTrick cards per seat)
-// + 16 (Void matrix) + 4 (Trump one-hot) + 4 (Score scalars) = 336 features
-const FeatureVectorSize = 336
+// + 16 (Void matrix) + 4 (Trump one-hot) + 4 (Score scalars)
+// + 52 (known-top cards) + 4 (partnership/card-counting context) = 392 features.
+const FeatureVectorSize = 392
 
 // EncodeFeatures serializes the BeliefState into a normalized float32 tensor
 // suitable for Deep Q-Networks (DQN) or Policy Gradient (PPO/A2C) networks.
@@ -179,8 +183,56 @@ func (bs *BeliefState) EncodeFeatures() []float32 {
 	feat[idx+1] = float32(bs.TricksWon[oppTeam]) / 7.0
 	feat[idx+2] = float32(bs.MatchScore[myTeam]) / 7.0
 	feat[idx+3] = float32(bs.MatchScore[oppTeam]) / 7.0
+	idx += 4
+
+	// 7. A card is a known-top winner if every higher card of that suit is
+	// already in our hand or has been played. This explicitly represents the
+	// human card-counting rule: do not cash a King while an unseen Ace exists.
+	for _, c := range bs.MyHand {
+		if bs.IsKnownTopCard(c) {
+			feat[idx+c.ID()] = 1.0
+		}
+	}
+	idx += 52
+
+	// 8. Partnership context. These are public-information signals which a
+	// linear policy cannot reliably infer through feature interactions alone.
+	if bs.CurrentTrick != nil && bs.CurrentTrick.LeadSuit != nil {
+		if bs.CurrentTrick.Winner == bs.Subject.Partner() {
+			feat[idx] = 1.0 // partner currently winning: preserve the trick
+		}
+		if bs.VoidSuits[bs.Subject.Partner()][*bs.CurrentTrick.LeadSuit] {
+			feat[idx+1] = 1.0 // partner can potentially cut this lead
+		}
+	} else {
+		for _, c := range bs.MyHand {
+			if c.Suit != bs.TrumpSuit && bs.VoidSuits[bs.Subject.Partner()][c.Suit] {
+				feat[idx+2] = 1.0 // a lead can support a partner void
+				break
+			}
+		}
+	}
+	feat[idx+3] = float32(bs.RemainingTrumps) / 13.0
 
 	return feat
+}
+
+// IsKnownTopCard reports whether no higher card of this suit can be hidden in
+// another player's hand. It uses only the subject's hand and public history.
+func (bs *BeliefState) IsKnownTopCard(c card.Card) bool {
+	known := make(map[int]bool, len(bs.MyHand)+len(bs.PlayedCards))
+	for _, mine := range bs.MyHand {
+		known[mine.ID()] = true
+	}
+	for _, played := range bs.PlayedCards {
+		known[played.ID()] = true
+	}
+	for rank := c.Rank + 1; rank <= card.Ace; rank++ {
+		if !known[card.New(c.Suit, rank).ID()] {
+			return false
+		}
+	}
+	return true
 }
 
 // InferenceEngine defines the interface for Neural RL agents (ONNX, LibTorch, or Heuristic mock).
@@ -420,6 +472,21 @@ func (e *ISMCTSEngine) evaluateDomainHeuristics(bs *BeliefState, r *game.Round, 
 
 	// Check if this is the opening of the trick (Leader)
 	if currentTrick == nil || currentTrick.LeadSuit == nil {
+		// A public void is a strong partnership signal: if our partner has
+		// already failed to follow a non-trump suit, leading that suit can let
+		// them cut it with Hokm. Use it when the team needs to regain control.
+		if bs.TricksWon[myTeam] <= bs.TricksWon[oppTeam] {
+			if lead, ok := partnerVoidSupportLead(bs, legal); ok {
+				return lead, true
+			}
+		}
+
+		// Cash only cards that card counting proves are currently top. This
+		// covers Ace-after-played, King-after-Ace, and equivalent sequences.
+		if winner, ok := cashKnownWinner(bs, legal); ok {
+			return winner, true
+		}
+
 		// A. Trump Bleeding: If holding Ace/King of trump and our team is in control, pull enemy trumps
 		var myTrumps []card.Card
 		for _, c := range legal {
@@ -434,13 +501,6 @@ func (e *ISMCTSEngine) evaluateDomainHeuristics(bs *BeliefState, r *game.Round, 
 				if t.Rank == card.Ace || t.Rank == card.King {
 					return t, true
 				}
-			}
-		}
-
-		// B. Lead Solid Non-Trump Aces to bank quick tricks
-		for _, c := range legal {
-			if c.Suit != bs.TrumpSuit && c.Rank == card.Ace {
-				return c, true
 			}
 		}
 
@@ -464,40 +524,19 @@ func (e *ISMCTSEngine) evaluateDomainHeuristics(bs *BeliefState, r *game.Round, 
 	winningCard := currentTrick.WinningCard
 	currentWinner := currentTrick.Winner
 
-	// D. Partner Protection: If partner is already winning with a high card/trump, do NOT waste power
+	// D. Partner Protection: when a partner is currently winning, do not
+	// overtake them. Follow suit cheaply if forced; otherwise throw away the
+	// lowest non-trump card. This preserves winners and communicates that the
+	// player is not contesting the trick.
 	if currentWinner == bs.Subject.Partner() {
-		// Partner is winning. If partner's winning card is an Ace or high trump, play lowest trash card
-		isPartnerSecure := winningCard.Rank == card.Ace || (winningCard.Suit == bs.TrumpSuit && winningCard.Rank >= card.Ten)
-		if isPartnerSecure {
-			lowestTrash := legal[0]
-			for _, c := range legal {
-				if c.Suit != bs.TrumpSuit && c.Rank < lowestTrash.Rank {
-					lowestTrash = c
-				}
-			}
-			return lowestTrash, true
-		}
+		return partnerSafeDiscard(bs, legal), true
 	}
 
-	// E. Third-Hand High: In 3rd seat, play high card to win trick or force 4th player
+	// E. Third hand should take a contested trick with the cheapest winning
+	// card, not automatically the highest card in the suit.
 	if len(currentTrick.Order) == 2 {
-		var followCards []card.Card
-		for _, c := range legal {
-			if c.Suit == leadSuit {
-				followCards = append(followCards, c)
-			}
-		}
-		if len(followCards) > 0 {
-			highestFollow := followCards[0]
-			for _, c := range followCards {
-				if c.Rank > highestFollow.Rank {
-					highestFollow = c
-				}
-			}
-			// If our highest follow beats the table winner, play it
-			if highestFollow.Rank > winningCard.Rank || winningCard.Suit != leadSuit {
-				return highestFollow, true
-			}
+		if winner, ok := lowestWinningCard(legal, currentTrick); ok {
+			return winner, true
 		}
 	}
 
@@ -552,6 +591,88 @@ func (e *ISMCTSEngine) evaluateDomainHeuristics(bs *BeliefState, r *game.Round, 
 	}
 
 	return card.Card{}, false
+}
+
+func cashKnownWinner(bs *BeliefState, legal []card.Card) (card.Card, bool) {
+	var selected card.Card
+	found := false
+	for _, candidate := range legal {
+		if candidate.Suit == bs.TrumpSuit || !bs.IsKnownTopCard(candidate) {
+			continue
+		}
+		if !found || candidate.Rank > selected.Rank {
+			selected, found = candidate, true
+		}
+	}
+	return selected, found
+}
+
+func lowestWinningCard(legal []card.Card, trick *game.Trick) (card.Card, bool) {
+	var selected card.Card
+	found := false
+	for _, candidate := range legal {
+		if !beatsTrickWinner(candidate, trick) {
+			continue
+		}
+		if !found || candidate.Rank < selected.Rank || (candidate.Rank == selected.Rank && candidate.Suit != trick.TrumpSuit && selected.Suit == trick.TrumpSuit) {
+			selected, found = candidate, true
+		}
+	}
+	return selected, found
+}
+
+func beatsTrickWinner(candidate card.Card, trick *game.Trick) bool {
+	current := trick.WinningCard
+	if candidate.Suit == trick.TrumpSuit {
+		return current.Suit != trick.TrumpSuit || candidate.Rank > current.Rank
+	}
+	if current.Suit == trick.TrumpSuit || trick.LeadSuit == nil || candidate.Suit != *trick.LeadSuit {
+		return false
+	}
+	return current.Suit != *trick.LeadSuit || candidate.Rank > current.Rank
+}
+
+// partnerSafeDiscard chooses the lowest legal card while preserving trump when
+// the player is void in the lead suit. Legal moves already enforce following
+// suit, so this works for both forced follows and genuine discard decisions.
+func partnerSafeDiscard(bs *BeliefState, legal []card.Card) card.Card {
+	best := legal[0]
+	for _, candidate := range legal[1:] {
+		bestIsTrump := best.Suit == bs.TrumpSuit
+		candidateIsTrump := candidate.Suit == bs.TrumpSuit
+		if bestIsTrump != candidateIsTrump {
+			if !candidateIsTrump {
+				best = candidate
+			}
+			continue
+		}
+		if candidate.Rank < best.Rank {
+			best = candidate
+		}
+	}
+	return best
+}
+
+// partnerVoidSupportLead turns an observed void into a cutting opportunity.
+// It only uses public information: a player is known void after visibly being
+// unable to follow suit. We never inspect the partner's hidden hand.
+func partnerVoidSupportLead(bs *BeliefState, legal []card.Card) (card.Card, bool) {
+	partner := bs.Subject.Partner()
+	if bs.VoidSuits[partner][bs.TrumpSuit] || bs.RemainingTrumps == 0 {
+		return card.Card{}, false
+	}
+
+	var selected card.Card
+	found := false
+	for _, candidate := range legal {
+		if candidate.Suit == bs.TrumpSuit || !bs.VoidSuits[partner][candidate.Suit] {
+			continue
+		}
+		if !found || candidate.Rank < selected.Rank {
+			selected, found = candidate, true
+		}
+	}
+	return selected, found
 }
 
 // rolloutSimulation evaluates the board outcome if selected move is played.

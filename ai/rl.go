@@ -31,7 +31,7 @@ type LinearPolicy struct {
 
 func NewLinearPolicy() *LinearPolicy {
 	return &LinearPolicy{
-		Version:       1,
+		Version:       2,
 		FeatureSize:   FeatureVectorSize,
 		ActionSize:    52,
 		PolicyWeights: make([]float64, FeatureVectorSize*52),
@@ -123,6 +123,24 @@ func SelectPolicyMove(inference InferenceEngine, r *game.Round, matchScore [2]in
 		return legal[0], nil
 	}
 	belief := NewBeliefState(player, r, matchScore)
+	if r.Current != nil && r.Current.LeadSuit != nil && r.Current.Winner == player.Partner() {
+		return partnerSafeDiscard(belief, legal), nil
+	}
+	if (r.Current == nil || r.Current.LeadSuit == nil) && belief.TricksWon[player.Team()] <= belief.TricksWon[1-player.Team()] {
+		if lead, ok := partnerVoidSupportLead(belief, legal); ok {
+			return lead, nil
+		}
+	}
+	if r.Current == nil || r.Current.LeadSuit == nil {
+		if winner, ok := cashKnownWinner(belief, legal); ok {
+			return winner, nil
+		}
+	}
+	if r.Current != nil && len(r.Current.Order) == 2 {
+		if winner, ok := lowestWinningCard(legal, r.Current); ok {
+			return winner, nil
+		}
+	}
 	features := belief.EncodeFeatures()
 	indices := make([]int, len(legal))
 	for i, c := range legal {
@@ -359,8 +377,32 @@ func LoadLinearPolicy(path string) (*LinearPolicy, error) {
 	if err := json.Unmarshal(data, policy); err != nil {
 		return nil, err
 	}
+	if policy.FeatureSize == LegacyFeatureVectorSize && policy.ActionSize == 52 {
+		policy, err = migrateLegacyPolicy(policy)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if err := policy.validate(); err != nil {
 		return nil, err
 	}
 	return policy, nil
+}
+
+// migrateLegacyPolicy preserves the learned 336-feature weights and zeroes
+// the new card-counting features. Retraining then learns how to use them.
+func migrateLegacyPolicy(old *LinearPolicy) (*LinearPolicy, error) {
+	if len(old.PolicyWeights) != LegacyFeatureVectorSize*52 || len(old.ValueWeights) != LegacyFeatureVectorSize {
+		return nil, fmt.Errorf("invalid legacy model weight lengths")
+	}
+	upgraded := NewLinearPolicy()
+	for action := 0; action < 52; action++ {
+		copy(
+			upgraded.PolicyWeights[action*FeatureVectorSize:action*FeatureVectorSize+LegacyFeatureVectorSize],
+			old.PolicyWeights[action*LegacyFeatureVectorSize:(action+1)*LegacyFeatureVectorSize],
+		)
+	}
+	copy(upgraded.ValueWeights[:LegacyFeatureVectorSize], old.ValueWeights)
+	upgraded.ValueBias = old.ValueBias
+	return upgraded, nil
 }

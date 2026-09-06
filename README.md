@@ -55,6 +55,26 @@ Then connect from any terminal without installing anything:
 ssh localhost -p 2222
 ```
 
+### Deploying the SSH/TUI Server
+
+Hokm CLI is a terminal UI delivered over raw SSH. Deploy it to a host that permits a public inbound TCP port, such as a VPS or another TCP-capable platform. Render web services are HTTP-only, so they cannot expose this game's SSH listener to players.
+
+1. Start the service on a non-privileged port:
+
+   ```bash
+   go run ./cmd/hokm --ssh :2222
+   ```
+
+2. Allow inbound TCP traffic on port `2222` in the host firewall or security group.
+
+3. Tell players to connect with:
+
+   ```bash
+   ssh player@your-host -p 2222
+   ```
+
+4. Persist `.ssh/hokm_ed25519` on the host's disk or a mounted volume. This prevents the SSH host key from changing after a restart or deployment.
+
 ### Train with Headless Self-Play
 
 Start with a short run to verify your machine and create a checkpoint:
@@ -74,6 +94,8 @@ Resume from an existing checkpoint:
 ```bash
 go run ./cmd/train --games 1000000 --workers 12 --resume models/hokm-linear.json --model models/hokm-linear.json
 ```
+
+Older 336-feature checkpoints are migrated automatically when resumed. The new card-counting and partnership features start with zero weights, so resume training is required for the model to learn them.
 
 ### Play Against a Trained Policy
 
