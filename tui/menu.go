@@ -264,11 +264,10 @@ func (m *MenuModel) renderMainMenu() string {
 	for i, item := range m.MenuItems {
 		if i == m.Cursor {
 			arrow := lipgloss.NewStyle().Foreground(ColorGold).Render("▶ ")
-			b.WriteString(SelectedMenuItemStyle.Render(arrow + item))
+			b.WriteString(fmt.Sprintf("  %s%s\n", arrow, SelectedMenuItemStyle.Render(item)))
 		} else {
-			b.WriteString(MenuItemStyle.Render("  " + item))
+			b.WriteString(fmt.Sprintf("    %s\n", MenuItemStyle.Render(item)))
 		}
-		b.WriteString("\n")
 	}
 	return b.String()
 }

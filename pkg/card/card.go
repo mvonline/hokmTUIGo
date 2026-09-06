@@ -171,7 +171,7 @@ func (c Card) RenderMiniCard(selected bool) string {
 	return style.Render(content)
 }
 
-// RenderCardBox renders a wide, spacious 8x4 card with distinct borders and glow.
+// RenderCardBox renders a wide, spacious 9x5 card with distinct borders and glow.
 func (c Card) RenderCardBox(selected bool, legal bool) string {
 	borderCol := lipgloss.Color("#30363D")
 	textCol := c.Color()
@@ -203,7 +203,35 @@ func (c Card) RenderCardBox(selected bool, legal bool) string {
 		rRight = " " + rRight
 	}
 
-	content := fmt.Sprintf("%s    \n  %s  \n    %s", rStr, c.Suit.String(), rRight)
+	content := fmt.Sprintf("%s     \n   %s   \n     %s", rStr, c.Suit.String(), rRight)
+	return style.Render(content)
+}
+
+// RenderHandCard renders a clean, compact card designed for the 13-card hand tray.
+func (c Card) RenderHandCard(selected bool, legal bool) string {
+	borderCol := lipgloss.Color("#30363D")
+	textCol := c.Color()
+	bgCol := lipgloss.Color("#161B22")
+
+	if selected {
+		borderCol = lipgloss.Color("#FFE66D") // Gold glow
+		bgCol = lipgloss.Color("#2B271A")
+	} else if !legal {
+		borderCol = lipgloss.Color("#21262D")
+		textCol = lipgloss.Color("#484F58") // Dimmed
+	}
+
+	style := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(borderCol).
+		Foreground(textCol).
+		Background(bgCol).
+		Width(4).
+		Height(2).
+		Bold(selected)
+
+	rStr := c.Rank.String()
+	content := fmt.Sprintf("%-2s%s\n  %2s", rStr, c.Suit.String(), rStr)
 	return style.Render(content)
 }
 

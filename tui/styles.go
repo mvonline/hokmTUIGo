@@ -39,11 +39,9 @@ var (
 			Width(78)
 
 	MenuItemStyle = lipgloss.NewStyle().
-			PaddingLeft(2).
 			Foreground(ColorTextLight)
 
 	SelectedMenuItemStyle = lipgloss.NewStyle().
-				PaddingLeft(1).
 				Bold(true).
 				Foreground(ColorActive)
 
@@ -87,7 +85,7 @@ var (
 			BorderStyle(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("#1E3A5F")).
 			Background(lipgloss.Color("#0A192F")).
-			Padding(1, 2)
+			Padding(1, 1)
 
 	SeatBoxStyle = lipgloss.NewStyle().
 			BorderStyle(lipgloss.RoundedBorder()).

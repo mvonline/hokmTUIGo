@@ -342,6 +342,17 @@ func (gm *GameModel) View() string {
 	return b.String()
 }
 
+func indentLines(s string, indent int) string {
+	pad := strings.Repeat(" ", indent)
+	lines := strings.Split(s, "\n")
+	for i, l := range lines {
+		if len(l) > 0 {
+			lines[i] = pad + l
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (gm *GameModel) renderTopHUD(w int) string {
 	round := gm.Match.CurrentRound
 
@@ -357,16 +368,23 @@ func (gm *GameModel) renderTopHUD(w int) string {
 		hakemName = "👑 " + hakemName
 	}
 
-	left := fmt.Sprintf(" ♠ RANKED 2v2 | HAKEM: %s | HOKM: %s ", hakemName, trumpStr)
-	right := fmt.Sprintf("TRICKS: [YOU: %d/7 | OPP: %d/7] | MATCH: [YOU %d - %d OPP] ",
+	hudWidth := 84
+	if w >= 118 {
+		hudWidth = 108
+	}
+
+	left := fmt.Sprintf(" ♠ RANKED 2v2 | HAKEM: %s | HOKM: %s", hakemName, trumpStr)
+	right := fmt.Sprintf("TRICKS: [%d/7 - %d/7] | MATCH: [%d-%d] ",
 		round.TricksWon[0], round.TricksWon[1], gm.Match.MatchScore[0], gm.Match.MatchScore[1])
 
-	return lipgloss.NewStyle().
+	bar := lipgloss.NewStyle().
 		Background(ColorCardBg).
 		Foreground(ColorCyan).
 		Bold(true).
-		Width(w - 4).
-		Render(fmt.Sprintf("%-60s %35s", left, right))
+		Width(hudWidth).
+		Render(fmt.Sprintf("%-54s %28s", left, right))
+
+	return indentLines(bar, 2)
 }
 
 func (gm *GameModel) renderTrumpSelectionStage(w int) string {
@@ -382,29 +400,33 @@ func (gm *GameModel) renderTrumpSelectionStage(w int) string {
 		Background(lipgloss.Color("#1B2230")).
 		Foreground(ColorGold).
 		Bold(true).
-		Padding(1, 4).
-		Width(w - 10).
+		Padding(1, 2).
+		Width(78).
 		Align(lipgloss.Center).
 		Render(fmt.Sprintf("%s\n%s", header, sub))
 
-	b.WriteString(banner)
+	b.WriteString(indentLines(banner, 2))
 	b.WriteString("\n\n")
 
 	if round.Hakem == gm.UserSeat {
-		b.WriteString(lipgloss.NewStyle().Foreground(ColorTextLight).Bold(true).
-			Render("  Your initial 5 cards dealt for Trump evaluation:\n\n"))
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorTextLight).Bold(true).
+			Render("Your initial 5 cards dealt for Trump evaluation:") + "\n\n")
 
-		// Show 5 dealt cards
+		// Show 5 dealt cards with spacing
 		first5 := round.Hands[gm.UserSeat]
 		var cardBoxes []string
-		for _, c := range first5 {
+		for i, c := range first5 {
+			if i > 0 {
+				cardBoxes = append(cardBoxes, " ")
+			}
 			cardBoxes = append(cardBoxes, c.RenderCardBox(false, true))
 		}
-		b.WriteString("  " + lipgloss.JoinHorizontal(lipgloss.Top, cardBoxes...))
+		cardsRow := lipgloss.JoinHorizontal(lipgloss.Top, cardBoxes...)
+		b.WriteString(indentLines(cardsRow, 2))
 		b.WriteString("\n\n")
 
-		b.WriteString(lipgloss.NewStyle().Foreground(ColorGold).Bold(true).
-			Render("  SELECT THE HOKM (Use ← / → or hotkeys 1-4, then press ENTER):\n\n"))
+		b.WriteString("  " + lipgloss.NewStyle().Foreground(ColorGold).Bold(true).
+			Render("SELECT THE HOKM (Use ← / → or hotkeys 1-4, then press ENTER):") + "\n\n")
 
 		suits := []struct {
 			name string
@@ -422,7 +444,9 @@ func (gm *GameModel) renderTrumpSelectionStage(w int) string {
 		for i, s := range suits {
 			isSelected := (i == gm.SelectedSuitIdx)
 			content := fmt.Sprintf("%s\n%s %s", s.key, s.icon, s.name)
-
+			if i > 0 {
+				suitBoxes = append(suitBoxes, "  ")
+			}
 			if isSelected {
 				suitBoxes = append(suitBoxes, SuitSelectBoxActive.Foreground(s.col).Render(content))
 			} else {
@@ -430,7 +454,8 @@ func (gm *GameModel) renderTrumpSelectionStage(w int) string {
 			}
 		}
 
-		b.WriteString("  " + lipgloss.JoinHorizontal(lipgloss.Top, suitBoxes...))
+		suitsRow := lipgloss.JoinHorizontal(lipgloss.Top, suitBoxes...)
+		b.WriteString(indentLines(suitsRow, 2))
 		b.WriteString("\n\n")
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Italic(true).
 			Render("  Note: Remaining 8 cards will be dealt immediately after Hokm declaration."))
@@ -447,7 +472,7 @@ func (gm *GameModel) renderTrumpSelectionStage(w int) string {
 
 func (gm *GameModel) renderNorthPlayer() string {
 	round := gm.Match.CurrentRound
-	name := gm.PlayerNames[game.Player2]
+	name := "Partner (ISMCTS)"
 	cardsRemaining := len(round.Hands[game.Player2])
 
 	status := "Waiting..."
@@ -455,102 +480,106 @@ func (gm *GameModel) renderNorthPlayer() string {
 		status = "⏳ THINKING..."
 	}
 
-	content := fmt.Sprintf(" NORTH: %s (Teammate)  •  Cards: %d  •  Status: %s ", name, cardsRemaining, status)
-	return lipgloss.NewStyle().
+	content := fmt.Sprintf(" NORTH: %s  •  Cards: %d  •  Status: %s ", name, cardsRemaining, status)
+	northBox := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(ColorBorder).
 		Background(ColorCardBg).
 		Foreground(ColorCyan).
 		Bold(true).
-		Padding(0, 2).
+		Padding(0, 1).
 		Align(lipgloss.Center).
+		Width(52).
 		Render(content)
+
+	return indentLines(northBox, 16)
 }
 
 func (gm *GameModel) renderMiddleRow(w int) string {
 	round := gm.Match.CurrentRound
 
 	// 1. West Player Box (Opponent)
-	westName := gm.PlayerNames[game.Player3]
+	westName := "CardCounter"
 	westCards := len(round.Hands[game.Player3])
 	westStatus := "Waiting"
 	if round.CurrentTurn == game.Player3 {
 		westStatus = "Thinking ⏳"
 	}
-	westContent := fmt.Sprintf("WEST (Opp)\n%s\nCards: %d\n%s", westName, westCards, westStatus)
-	westBox := SeatBoxStyle.Width(18).Height(9).Foreground(ColorMuted).Render(westContent)
+	westContent := fmt.Sprintf(" WEST (Opp)\n %s\n Cards: %d\n %s", westName, westCards, westStatus)
+	westBox := SeatBoxStyle.Width(15).Height(7).Foreground(ColorMuted).Render(westContent)
 
-	// 2. Center Felt Trick Carpet (Spacious 54 cols)
+	// 2. Center Felt Trick Carpet (Width 48 cols)
 	trick := round.Current
-	northCard := "  [  -  ]  "
-	westCard := "  [  -  ]  "
-	eastCard := "  [  -  ]  "
-	southCard := "  [  -  ]  "
+	northCard := " [ - ] "
+	westCard := " [ - ] "
+	eastCard := " [ - ] "
+	southCard := " [ - ] "
 
 	if trick != nil {
 		if trick.Cards[game.Player2] != nil {
-			northCard = fmt.Sprintf("  [%s]  ", trick.Cards[game.Player2].Styled())
+			northCard = fmt.Sprintf("[%s]", trick.Cards[game.Player2].Styled())
 		}
 		if trick.Cards[game.Player3] != nil {
-			westCard = fmt.Sprintf("  [%s]  ", trick.Cards[game.Player3].Styled())
+			westCard = fmt.Sprintf("[%s]", trick.Cards[game.Player3].Styled())
 		}
 		if trick.Cards[game.Player1] != nil {
-			eastCard = fmt.Sprintf("  [%s]  ", trick.Cards[game.Player1].Styled())
+			eastCard = fmt.Sprintf("[%s]", trick.Cards[game.Player1].Styled())
 		}
 		if trick.Cards[game.Player0] != nil {
-			southCard = fmt.Sprintf("  [%s]  ", trick.Cards[game.Player0].Styled())
+			southCard = fmt.Sprintf("[%s]", trick.Cards[game.Player0].Styled())
 		}
 	}
 
 	winnerPrompt := ""
 	if trick != nil && trick.LeadSuit != nil {
-		winnerPrompt = fmt.Sprintf("Winning: %s (%s)", gm.PlayerNames[trick.Winner], trick.WinningCard.Styled())
+		winnerPrompt = fmt.Sprintf("Winning: %s with %s", gm.PlayerNames[trick.Winner], trick.WinningCard.Styled())
 	}
 
 	carpetContent := fmt.Sprintf(
-		"                     North (Partner)\n"+
-			"                        %s\n\n"+
-			"    West (Opp)                             East (Opp)\n"+
-			"      %s                                   %s\n\n"+
-			"                        %s\n"+
-			"                      South (You)\n\n"+
-			"             %s",
+		"               North: %s\n\n"+
+			"    West: %s           East: %s\n\n"+
+			"               South: %s\n"+
+			"          %s",
 		northCard, westCard, eastCard, southCard, winnerPrompt,
 	)
 
-	feltBox := TableFeltStyle.Width(56).Height(9).Render(carpetContent)
+	feltBox := TableFeltStyle.Width(48).Height(7).Render(carpetContent)
 
 	// 3. East Player Box (Opponent)
-	eastName := gm.PlayerNames[game.Player1]
+	eastName := "RL-Agent-v2"
 	eastCards := len(round.Hands[game.Player1])
 	eastStatus := "Waiting"
 	if round.CurrentTurn == game.Player1 {
 		eastStatus = "Thinking ⏳"
 	}
-	eastContent := fmt.Sprintf("EAST (Opp)\n%s\nCards: %d\n%s", eastName, eastCards, eastStatus)
-	eastBox := SeatBoxStyle.Width(18).Height(9).Foreground(ColorMuted).Render(eastContent)
+	eastContent := fmt.Sprintf(" EAST (Opp)\n %s\n Cards: %d\n %s", eastName, eastCards, eastStatus)
+	eastBox := SeatBoxStyle.Width(15).Height(7).Foreground(ColorMuted).Render(eastContent)
 
-	// 4. Live Trick History Box (Right panel)
-	historyBox := gm.renderLiveTrickHistory()
+	tableRow := lipgloss.JoinHorizontal(lipgloss.Top, westBox, " ", feltBox, " ", eastBox)
 
-	return lipgloss.JoinHorizontal(lipgloss.Top, westBox, " ", feltBox, " ", eastBox, " ", historyBox)
+	if w >= 118 {
+		historyBox := gm.renderLiveTrickHistory(26)
+		tableRow = lipgloss.JoinHorizontal(lipgloss.Top, tableRow, "  ", historyBox)
+	}
+
+	return indentLines(tableRow, 2)
 }
 
-func (gm *GameModel) renderLiveTrickHistory() string {
+func (gm *GameModel) renderLiveTrickHistory(boxWidth int) string {
 	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorGold).Render("TRICK HISTORY (Round)\n"))
-	b.WriteString(lipgloss.NewStyle().Foreground(ColorBorder).Render("───────────────────────────────\n"))
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorGold).Render("TRICK HISTORY\n"))
+	b.WriteString(lipgloss.NewStyle().Foreground(ColorBorder).Render("──────────────────────\n"))
 
 	tricks := gm.Match.CurrentRound.Tricks
 	if len(tricks) == 0 {
 		b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Italic(true).
-			Render("No tricks completed yet.\n\n[Trumps in circulation: 13]"))
-		return HistoryBoxStyle.Width(34).Height(9).Render(b.String())
+			Render("No tricks yet.\n\n[Trumps left: 13]"))
+		return HistoryBoxStyle.Width(boxWidth).Height(7).Render(b.String())
 	}
 
 	start := 0
-	if len(tricks) > 5 {
-		start = len(tricks) - 5
+	if len(tricks) > 4 {
+		start = len(tricks) - 4
 	}
 
 	for i := start; i < len(tricks); i++ {
@@ -568,7 +597,6 @@ func (gm *GameModel) renderLiveTrickHistory() string {
 		b.WriteString(line)
 	}
 
-	// Trumps remaining tracker
 	trumpsPlayed := 0
 	for _, t := range tricks {
 		for _, c := range t.Cards {
@@ -577,9 +605,45 @@ func (gm *GameModel) renderLiveTrickHistory() string {
 			}
 		}
 	}
-	b.WriteString(fmt.Sprintf("\nTrumps Remaining: %d/13", 13-trumpsPlayed))
+	b.WriteString(fmt.Sprintf("\nTrumps Left: %d/13", 13-trumpsPlayed))
 
-	return HistoryBoxStyle.Width(34).Height(9).Render(b.String())
+	return HistoryBoxStyle.Width(boxWidth).Height(7).Render(b.String())
+}
+
+func (gm *GameModel) renderCompactHistoryBar(boxWidth int) string {
+	tricks := gm.Match.CurrentRound.Tricks
+	trumpsPlayed := 0
+	for _, t := range tricks {
+		for _, c := range t.Cards {
+			if c != nil && c.Suit == gm.Match.CurrentRound.Trump {
+				trumpsPlayed++
+			}
+		}
+	}
+
+	historySummary := "No completed tricks yet."
+	if len(tricks) > 0 {
+		last := tricks[len(tricks)-1]
+		winnerShort := "You"
+		if last.Winner == game.Player1 {
+			winnerShort = "East"
+		} else if last.Winner == game.Player2 {
+			winnerShort = "Partner"
+		} else if last.Winner == game.Player3 {
+			winnerShort = "West"
+		}
+		historySummary = fmt.Sprintf("Last: Trick #%d won by %s with %s",
+			len(tricks), winnerShort, last.WinningCard.Styled())
+	}
+
+	line := fmt.Sprintf(" 📜 %-50s │ Trumps Left: %d/13 ", historySummary, 13-trumpsPlayed)
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorBorder).
+		Background(ColorCardBg).
+		Foreground(ColorCyan).
+		Width(boxWidth).
+		Render(line)
 }
 
 func (gm *GameModel) renderSouthHand() string {
@@ -589,7 +653,7 @@ func (gm *GameModel) renderSouthHand() string {
 	isYourTurn := (round.CurrentTurn == gm.UserSeat)
 	turnHeader := "YOUR HAND (Waiting for other players...)"
 	if isYourTurn {
-		turnHeader = "YOUR TURN TO PLAY! [Use ← / → to choose, ENTER to play card]"
+		turnHeader = "YOUR TURN TO PLAY! [Use ← / → to select, ENTER to play card]"
 	}
 
 	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorGold)
@@ -608,25 +672,27 @@ func (gm *GameModel) renderSouthHand() string {
 		isSelected := (i == gm.SelectedCard)
 		isLegal := card.Contains(legal, c)
 
+		pointer := "      "
 		if isSelected {
-			selectPointers = append(selectPointers, lipgloss.NewStyle().
-				Foreground(ColorGold).
-				Bold(true).
-				Width(8).
-				Align(lipgloss.Center).
-				Render("▲ SELECT"))
-		} else {
-			selectPointers = append(selectPointers, lipgloss.NewStyle().
-				Width(8).
-				Render("        "))
+			pointer = "▲ SEL "
 		}
-
-		cardBoxes = append(cardBoxes, c.RenderCardBox(isSelected, isLegal))
+		ptrStyle := lipgloss.NewStyle().Width(6).Align(lipgloss.Center)
+		if isSelected {
+			ptrStyle = ptrStyle.Foreground(ColorGold).Bold(true)
+		}
+		selectPointers = append(selectPointers, ptrStyle.Render(pointer))
+		cardBoxes = append(cardBoxes, c.RenderHandCard(isSelected, isLegal))
 	}
 
-	// Join selection pointers above cards
-	b.WriteString("  " + lipgloss.JoinHorizontal(lipgloss.Top, selectPointers...) + "\n")
-	b.WriteString("  " + lipgloss.JoinHorizontal(lipgloss.Top, cardBoxes...) + "\n")
+	pointersRow := lipgloss.JoinHorizontal(lipgloss.Top, selectPointers...)
+	cardsRow := lipgloss.JoinHorizontal(lipgloss.Top, cardBoxes...)
+
+	b.WriteString(indentLines(pointersRow, 2) + "\n")
+	b.WriteString(indentLines(cardsRow, 2) + "\n")
+
+	if gm.Width < 118 {
+		b.WriteString("\n" + indentLines(gm.renderCompactHistoryBar(78), 2) + "\n")
+	}
 
 	return b.String()
 }
