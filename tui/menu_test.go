@@ -55,6 +55,23 @@ func TestMenuNavigationAndRendering(t *testing.T) {
 	if !strings.Contains(historyView, "WIN") && !strings.Contains(historyView, "DEFEAT") {
 		t.Errorf("Match history view missing match outcomes")
 	}
+
+	// In Match History, pressing esc returns to menu
+	_, _ = menu.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	if menu.State != ViewMenu {
+		t.Errorf("Expected esc in subscreen to return to ViewMenu, got %v", menu.State)
+	}
+
+	// In Main Menu, pressing esc or q exits application (tea.Quit)
+	_, cmdEsc := menu.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	if cmdEsc == nil {
+		t.Errorf("Expected esc on main menu to return tea.Quit command")
+	}
+
+	_, cmdQ := menu.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	if cmdQ == nil {
+		t.Errorf("Expected q on main menu to return tea.Quit command")
+	}
 }
 
 func TestGameTableTrumpSelectionStage(t *testing.T) {

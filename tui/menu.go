@@ -76,7 +76,7 @@ func (m *MenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.State == ViewGame && m.Game != nil {
 		switch msg := msg.(type) {
 		case tea.KeyMsg:
-			if msg.String() == "esc" {
+			if msg.String() == "esc" || msg.String() == "q" || msg.String() == "ctrl+c" {
 				m.State = ViewMenu
 				return m, nil
 			}
@@ -108,14 +108,10 @@ func (m *MenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		switch msg.String() {
-		case "ctrl+c", "q":
+		case "ctrl+c", "q", "esc":
 			if m.State == ViewMenu {
 				return m, tea.Quit
 			}
-			m.State = ViewMenu
-			return m, nil
-
-		case "esc":
 			m.State = ViewMenu
 			return m, nil
 
@@ -393,5 +389,5 @@ func (m *MenuModel) renderQueue() string {
 }
 
 func (m *MenuModel) renderFooter() string {
-	return HelpStyle.Render("  [↑/k, ↓/j] Navigate   [Enter] Select   [b] Toggle Bots   [q] Quit")
+	return HelpStyle.Render("  [↑/k, ↓/j] Navigate   [Enter] Select   [b] Toggle Bots   [q / Esc] Exit")
 }

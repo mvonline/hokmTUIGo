@@ -16,6 +16,9 @@ import (
 // BotTickMsg triggers the AI engine for non-human turns.
 type BotTickMsg struct{}
 
+// TrickPauseDoneMsg is sent after all four cards have been visible briefly.
+type TrickPauseDoneMsg struct{}
+
 // TrumpDeclaredMsg indicates that trump selection has finished.
 type TrumpDeclaredMsg struct {
 	Trump card.Suit
@@ -35,6 +38,7 @@ type GameModel struct {
 	MatchFinished    bool
 	RoundFinished    bool
 	ShowTrickHistory bool
+	TrickPause       bool
 	Width            int
 	Height           int
 }
@@ -42,13 +46,13 @@ type GameModel struct {
 func NewGameModel(lb *ranking.Leaderboard, matchWithBots bool) *GameModel {
 	match := game.NewMatch(7)
 	gm := &GameModel{
-		Match:            match,
-		AIEngine:         ai.NewISMCTSEngine(160, nil),
-		Leaderboard:      lb,
-		UserSeat:         game.Player0,
-		SelectedCard:     0,
-		SelectedSuitIdx:  0,
-		StatusMsg:        "New hand dealt. Waiting for Trump (Hokm) declaration...",
+		Match:           match,
+		AIEngine:        ai.NewISMCTSEngine(160, nil),
+		Leaderboard:     lb,
+		UserSeat:        game.Player0,
+		SelectedCard:    0,
+		SelectedSuitIdx: 0,
+		StatusMsg:       "New hand dealt. Waiting for Trump (Hokm) declaration...",
 		PlayerNames: [4]string{
 			"masoud (You)",
 			"East (RL-Agent-v2)",
@@ -101,12 +105,33 @@ func (gm *GameModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return gm, nil
 
+	case TrickPauseDoneMsg:
+		gm.TrickPause = false
+		if gm.MatchFinished || gm.RoundFinished {
+			return gm, nil
+		}
+		if gm.Match.CurrentRound.CurrentTurn == gm.UserSeat {
+			gm.StatusMsg = "Your turn — choose a card with ← / →, then press Enter."
+			return gm, nil
+		}
+		gm.StatusMsg = fmt.Sprintf("%s is preparing the next trick...", gm.PlayerNames[gm.Match.CurrentRound.CurrentTurn])
+		return gm, tea.Tick(time.Millisecond*600, func(time.Time) tea.Msg { return BotTickMsg{} })
+
 	case tea.KeyMsg:
 		switch msg.String() {
 		case "h":
 			// Toggle trick history view
 			gm.ShowTrickHistory = !gm.ShowTrickHistory
 			return gm, nil
+		}
+
+		// During the reveal, keep the winning trick on screen and prevent a
+		// key press from starting the next play early.
+		if gm.TrickPause {
+			return gm, nil
+		}
+
+		switch msg.String() {
 
 		case "1", "2", "3", "4":
 			if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection && gm.Match.CurrentRound.Hakem == gm.UserSeat {
@@ -199,11 +224,15 @@ func (gm *GameModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 
 				// Human plays card
+				completedBefore := len(gm.Match.CurrentRound.Tricks)
 				_ = gm.Match.CurrentRound.PlayCard(gm.UserSeat, chosen)
 				if gm.SelectedCard >= len(gm.Match.CurrentRound.Hands[gm.UserSeat]) && gm.SelectedCard > 0 {
 					gm.SelectedCard--
 				}
 				gm.checkTrickOrRoundStatus()
+				if len(gm.Match.CurrentRound.Tricks) > completedBefore {
+					return gm, gm.beginTrickPause()
+				}
 
 				// If next turn is bot, schedule bot tick
 				if !gm.MatchFinished && !gm.RoundFinished && gm.Match.CurrentRound.CurrentTurn != gm.UserSeat {
@@ -216,7 +245,7 @@ func (gm *GameModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case BotTickMsg:
-		if gm.MatchFinished || gm.RoundFinished {
+		if gm.MatchFinished || gm.RoundFinished || gm.TrickPause {
 			return gm, nil
 		}
 		if gm.Match.CurrentRound.Phase != game.PhasePlayingTrick {
@@ -226,9 +255,13 @@ func (gm *GameModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		currentTurn := gm.Match.CurrentRound.CurrentTurn
 		if currentTurn != gm.UserSeat {
 			chosen := gm.AIEngine.SelectMove(gm.Match.CurrentRound, gm.Match.MatchScore)
+			completedBefore := len(gm.Match.CurrentRound.Tricks)
 			_ = gm.Match.CurrentRound.PlayCard(currentTurn, chosen)
 			gm.StatusMsg = fmt.Sprintf("%s played %s", gm.PlayerNames[currentTurn], chosen.Styled())
 			gm.checkTrickOrRoundStatus()
+			if len(gm.Match.CurrentRound.Tricks) > completedBefore {
+				return gm, gm.beginTrickPause()
+			}
 
 			if !gm.MatchFinished && !gm.RoundFinished && gm.Match.CurrentRound.CurrentTurn != gm.UserSeat {
 				return gm, tea.Tick(time.Millisecond*600, func(t time.Time) tea.Msg {
@@ -240,6 +273,11 @@ func (gm *GameModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return gm, nil
+}
+
+func (gm *GameModel) beginTrickPause() tea.Cmd {
+	gm.TrickPause = true
+	return tea.Tick(3*time.Second, func(time.Time) tea.Msg { return TrickPauseDoneMsg{} })
 }
 
 func (gm *GameModel) checkTrickOrRoundStatus() {
@@ -497,8 +535,6 @@ func (gm *GameModel) renderNorthPlayer() string {
 
 func (gm *GameModel) renderMiddleRow(w int) string {
 	round := gm.Match.CurrentRound
-
-	// 1. West Player Box (Opponent)
 	westName := "CardCounter"
 	westCards := len(round.Hands[game.Player3])
 	westStatus := "Waiting"
@@ -508,13 +544,11 @@ func (gm *GameModel) renderMiddleRow(w int) string {
 	westContent := fmt.Sprintf(" WEST (Opp)\n %s\n Cards: %d\n %s", westName, westCards, westStatus)
 	westBox := SeatBoxStyle.Width(15).Height(7).Foreground(ColorMuted).Render(westContent)
 
-	// 2. Center Felt Trick Carpet (Width 48 cols)
 	trick := round.Current
-	northCard := " [ - ] "
-	westCard := " [ - ] "
-	eastCard := " [ - ] "
-	southCard := " [ - ] "
-
+	if gm.TrickPause && len(round.Tricks) > 0 {
+		trick = round.Tricks[len(round.Tricks)-1]
+	}
+	northCard, westCard, eastCard, southCard := " [ - ] ", " [ - ] ", " [ - ] ", " [ - ] "
 	if trick != nil {
 		if trick.Cards[game.Player2] != nil {
 			northCard = fmt.Sprintf("[%s]", trick.Cards[game.Player2].Styled())
@@ -533,19 +567,13 @@ func (gm *GameModel) renderMiddleRow(w int) string {
 	winnerPrompt := ""
 	if trick != nil && trick.LeadSuit != nil {
 		winnerPrompt = fmt.Sprintf("Winning: %s with %s", gm.PlayerNames[trick.Winner], trick.WinningCard.Styled())
+		if gm.TrickPause {
+			winnerPrompt = lipgloss.NewStyle().Foreground(ColorGold).Bold(true).Render(fmt.Sprintf("✦ %s wins this trick ✦", gm.PlayerNames[trick.Winner]))
+		}
 	}
-
-	carpetContent := fmt.Sprintf(
-		"               North: %s\n\n"+
-			"    West: %s           East: %s\n\n"+
-			"               South: %s\n"+
-			"          %s",
-		northCard, westCard, eastCard, southCard, winnerPrompt,
-	)
-
+	carpetContent := fmt.Sprintf("               North: %s\n\n    West: %s           East: %s\n\n               South: %s\n          %s", northCard, westCard, eastCard, southCard, winnerPrompt)
 	feltBox := TableFeltStyle.Width(48).Height(7).Render(carpetContent)
 
-	// 3. East Player Box (Opponent)
 	eastName := "RL-Agent-v2"
 	eastCards := len(round.Hands[game.Player1])
 	eastStatus := "Waiting"
