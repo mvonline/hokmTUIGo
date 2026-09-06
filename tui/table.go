@@ -1,0 +1,632 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/masoud/hokmCLI/ai"
+	"github.com/masoud/hokmCLI/pkg/card"
+	"github.com/masoud/hokmCLI/pkg/game"
+	"github.com/masoud/hokmCLI/ranking"
+)
+
+// BotTickMsg triggers the AI engine for non-human turns.
+type BotTickMsg struct{}
+
+// TrumpDeclaredMsg indicates that trump selection has finished.
+type TrumpDeclaredMsg struct {
+	Trump card.Suit
+}
+
+// GameModel manages the active Hokm card table view.
+type GameModel struct {
+	Match            *game.Match
+	AIEngine         *ai.ISMCTSEngine
+	Leaderboard      *ranking.Leaderboard
+	UserSeat         game.PlayerID
+	SelectedCard     int
+	SelectedSuitIdx  int // 0: Spades, 1: Hearts, 2: Diamonds, 3: Clubs
+	StatusMsg        string
+	PlayerNames      [4]string
+	IsBot            [4]bool
+	MatchFinished    bool
+	RoundFinished    bool
+	ShowTrickHistory bool
+	Width            int
+	Height           int
+}
+
+func NewGameModel(lb *ranking.Leaderboard, matchWithBots bool) *GameModel {
+	match := game.NewMatch(7)
+	gm := &GameModel{
+		Match:            match,
+		AIEngine:         ai.NewISMCTSEngine(160, nil),
+		Leaderboard:      lb,
+		UserSeat:         game.Player0,
+		SelectedCard:     0,
+		SelectedSuitIdx:  0,
+		StatusMsg:        "New hand dealt. Waiting for Trump (Hokm) declaration...",
+		PlayerNames: [4]string{
+			"masoud (You)",
+			"East (RL-Agent-v2)",
+			"Partner (ISMCTS-Hard)",
+			"West (CardCounter)",
+		},
+		IsBot:            [4]bool{false, true, true, true},
+		ShowTrickHistory: true,
+		Width:            110,
+		Height:           32,
+	}
+	return gm
+}
+
+func (gm *GameModel) Init() tea.Cmd {
+	// If Hakem is an AI bot during Trump Selection, schedule bot declaration
+	if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection {
+		if gm.Match.CurrentRound.Hakem != gm.UserSeat {
+			return tea.Tick(time.Millisecond*900, func(t time.Time) tea.Msg {
+				botHakem := gm.Match.CurrentRound.Hakem
+				bestTrump := game.ChooseBestTrumpForHakem(gm.Match.CurrentRound.Hands[botHakem])
+				return TrumpDeclaredMsg{Trump: bestTrump}
+			})
+		}
+	} else if gm.Match.CurrentRound.CurrentTurn != gm.UserSeat {
+		return tea.Tick(time.Millisecond*600, func(t time.Time) tea.Msg {
+			return BotTickMsg{}
+		})
+	}
+	return nil
+}
+
+func (gm *GameModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		gm.Width = msg.Width
+		gm.Height = msg.Height
+		return gm, nil
+
+	case TrumpDeclaredMsg:
+		gm.Match.CurrentRound.DeclareTrump(msg.Trump)
+		gm.StatusMsg = fmt.Sprintf("👑 %s declared %s %s as HOKM! Remaining cards dealt.",
+			gm.PlayerNames[gm.Match.CurrentRound.Hakem], msg.Trump.String(), msg.Trump.Name())
+
+		// If leader is a bot, trigger next tick
+		if gm.Match.CurrentRound.CurrentTurn != gm.UserSeat {
+			return gm, tea.Tick(time.Millisecond*700, func(t time.Time) tea.Msg {
+				return BotTickMsg{}
+			})
+		}
+		return gm, nil
+
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "h":
+			// Toggle trick history view
+			gm.ShowTrickHistory = !gm.ShowTrickHistory
+			return gm, nil
+
+		case "1", "2", "3", "4":
+			if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection && gm.Match.CurrentRound.Hakem == gm.UserSeat {
+				suitMap := []card.Suit{card.Spades, card.Hearts, card.Diamonds, card.Clubs}
+				idx := int(msg.Runes[0] - '1')
+				if idx >= 0 && idx < 4 {
+					gm.SelectedSuitIdx = idx
+					return gm, func() tea.Msg {
+						return TrumpDeclaredMsg{Trump: suitMap[idx]}
+					}
+				}
+			}
+
+		case "s", "S":
+			if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection && gm.Match.CurrentRound.Hakem == gm.UserSeat {
+				return gm, func() tea.Msg { return TrumpDeclaredMsg{Trump: card.Spades} }
+			}
+		case "r", "R":
+			if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection && gm.Match.CurrentRound.Hakem == gm.UserSeat {
+				return gm, func() tea.Msg { return TrumpDeclaredMsg{Trump: card.Hearts} }
+			}
+		case "d", "D":
+			if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection && gm.Match.CurrentRound.Hakem == gm.UserSeat {
+				return gm, func() tea.Msg { return TrumpDeclaredMsg{Trump: card.Diamonds} }
+			}
+		case "c", "C":
+			if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection && gm.Match.CurrentRound.Hakem == gm.UserSeat {
+				return gm, func() tea.Msg { return TrumpDeclaredMsg{Trump: card.Clubs} }
+			}
+
+		case "left":
+			if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection {
+				if gm.SelectedSuitIdx > 0 {
+					gm.SelectedSuitIdx--
+				}
+			} else {
+				if gm.SelectedCard > 0 {
+					gm.SelectedCard--
+				}
+			}
+			return gm, nil
+
+		case "right":
+			if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection {
+				if gm.SelectedSuitIdx < 3 {
+					gm.SelectedSuitIdx++
+				}
+			} else {
+				hand := gm.Match.CurrentRound.Hands[gm.UserSeat]
+				if gm.SelectedCard < len(hand)-1 {
+					gm.SelectedCard++
+				}
+			}
+			return gm, nil
+
+		case "enter", " ":
+			// Handling Trump Selection
+			if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection && gm.Match.CurrentRound.Hakem == gm.UserSeat {
+				suitMap := []card.Suit{card.Spades, card.Hearts, card.Diamonds, card.Clubs}
+				chosenSuit := suitMap[gm.SelectedSuitIdx]
+				return gm, func() tea.Msg {
+					return TrumpDeclaredMsg{Trump: chosenSuit}
+				}
+			}
+
+			// Handling Round Finished: Proceed to next round
+			if gm.RoundFinished && !gm.MatchFinished {
+				gm.RoundFinished = false
+				gm.Match.FinishRound()
+				gm.SelectedCard = 0
+				gm.StatusMsg = "New hand dealt. Determining trump..."
+				return gm, gm.Init()
+			}
+
+			// Handling Active Trick Play
+			if gm.Match.CurrentRound.Phase == game.PhasePlayingTrick &&
+				gm.Match.CurrentRound.CurrentTurn == gm.UserSeat &&
+				!gm.MatchFinished {
+
+				hand := gm.Match.CurrentRound.Hands[gm.UserSeat]
+				if len(hand) == 0 || gm.SelectedCard >= len(hand) {
+					return gm, nil
+				}
+				chosen := hand[gm.SelectedCard]
+				legal := gm.Match.CurrentRound.LegalMoves(gm.UserSeat)
+				if !card.Contains(legal, chosen) {
+					leadStr := gm.Match.CurrentRound.Current.LeadSuit.String()
+					gm.StatusMsg = fmt.Sprintf("⚠️ Illegal play! You must follow the lead suit: %s", leadStr)
+					return gm, nil
+				}
+
+				// Human plays card
+				_ = gm.Match.CurrentRound.PlayCard(gm.UserSeat, chosen)
+				if gm.SelectedCard >= len(gm.Match.CurrentRound.Hands[gm.UserSeat]) && gm.SelectedCard > 0 {
+					gm.SelectedCard--
+				}
+				gm.checkTrickOrRoundStatus()
+
+				// If next turn is bot, schedule bot tick
+				if !gm.MatchFinished && !gm.RoundFinished && gm.Match.CurrentRound.CurrentTurn != gm.UserSeat {
+					return gm, tea.Tick(time.Millisecond*650, func(t time.Time) tea.Msg {
+						return BotTickMsg{}
+					})
+				}
+			}
+			return gm, nil
+		}
+
+	case BotTickMsg:
+		if gm.MatchFinished || gm.RoundFinished {
+			return gm, nil
+		}
+		if gm.Match.CurrentRound.Phase != game.PhasePlayingTrick {
+			return gm, nil
+		}
+
+		currentTurn := gm.Match.CurrentRound.CurrentTurn
+		if currentTurn != gm.UserSeat {
+			chosen := gm.AIEngine.SelectMove(gm.Match.CurrentRound, gm.Match.MatchScore)
+			_ = gm.Match.CurrentRound.PlayCard(currentTurn, chosen)
+			gm.StatusMsg = fmt.Sprintf("%s played %s", gm.PlayerNames[currentTurn], chosen.Styled())
+			gm.checkTrickOrRoundStatus()
+
+			if !gm.MatchFinished && !gm.RoundFinished && gm.Match.CurrentRound.CurrentTurn != gm.UserSeat {
+				return gm, tea.Tick(time.Millisecond*600, func(t time.Time) tea.Msg {
+					return BotTickMsg{}
+				})
+			}
+		}
+		return gm, nil
+	}
+
+	return gm, nil
+}
+
+func (gm *GameModel) checkTrickOrRoundStatus() {
+	if gm.Match.CurrentRound.IsComplete {
+		gm.RoundFinished = true
+		team := gm.Match.CurrentRound.WinnerTeam
+		pts := gm.Match.CurrentRound.PointsAwarded
+
+		if team == 0 {
+			if gm.Match.CurrentRound.IsKot {
+				gm.StatusMsg = fmt.Sprintf("🔥 KOT SWEEP! Your team won 7-0 without losing a trick! (+%d points). Press [Enter] for next hand.", pts)
+			} else {
+				gm.StatusMsg = fmt.Sprintf("🎉 Hand won by your team! (+%d point). Press [Enter] to continue.", pts)
+			}
+		} else {
+			if gm.Match.CurrentRound.IsKot {
+				gm.StatusMsg = fmt.Sprintf("💀 KOT DEFEAT! Opponents swept 7-0 (+%d points). Press [Enter] to continue.", pts)
+			} else {
+				gm.StatusMsg = fmt.Sprintf("💔 Hand won by opponents (+%d point). Press [Enter] to continue.", pts)
+			}
+		}
+
+		// Check if entire match reached 7 points
+		futureScore0 := gm.Match.MatchScore[0]
+		futureScore1 := gm.Match.MatchScore[1]
+		if team == 0 {
+			futureScore0 += pts
+		} else {
+			futureScore1 += pts
+		}
+
+		if futureScore0 >= gm.Match.TargetScore || futureScore1 >= gm.Match.TargetScore {
+			gm.MatchFinished = true
+			winnerTeam := 0
+			if futureScore1 >= gm.Match.TargetScore {
+				winnerTeam = 1
+			}
+			gm.Leaderboard.RecordMatchResult(
+				[2]string{"user_masoud", "bot_mcts_master"},
+				[2]string{"bot_rl_v2", "bot_heuristic_v1"},
+				winnerTeam,
+			)
+			if winnerTeam == 0 {
+				gm.StatusMsg = "🏆 MATCH VICTORY! Your team won the match! TrueSkill rating updated (+32 pts)."
+			} else {
+				gm.StatusMsg = "💔 MATCH DEFEAT! Opponents won the match. TrueSkill rating updated (-26 pts)."
+			}
+		}
+	}
+}
+
+func (gm *GameModel) View() string {
+	targetWidth := gm.Width
+	if targetWidth < 105 {
+		targetWidth = 105
+	}
+
+	var b strings.Builder
+
+	// Top Navigation & Match HUD
+	b.WriteString(gm.renderTopHUD(targetWidth))
+	b.WriteString("\n\n")
+
+	// Phase 1: Trump Selection Stage ("تعیین حکم")
+	if gm.Match.CurrentRound.Phase == game.PhaseTrumpSelection {
+		b.WriteString(gm.renderTrumpSelectionStage(targetWidth))
+		return b.String()
+	}
+
+	// Phase 2: Active Trick Arena
+	b.WriteString(gm.renderNorthPlayer())
+	b.WriteString("\n")
+
+	// Middle Row: West Opponent + Center Trick Carpet + Live Trick History + East Opponent
+	b.WriteString(gm.renderMiddleRow(targetWidth))
+	b.WriteString("\n\n")
+
+	// Bottom Row: South (Human) Hand & Controls
+	b.WriteString(gm.renderSouthHand())
+	b.WriteString("\n")
+
+	// Status line
+	statusBox := lipgloss.NewStyle().
+		Foreground(ColorCyan).
+		Bold(true).
+		PaddingLeft(2).
+		Render("▶ " + gm.StatusMsg)
+	b.WriteString(statusBox)
+	b.WriteString("\n")
+
+	if gm.RoundFinished || gm.MatchFinished {
+		prompt := "  [Press Enter to proceed to next hand | Esc to return to Main Menu]"
+		if gm.MatchFinished {
+			prompt = "  [MATCH CONCLUDED! Press Esc to return to Main Menu & Leaderboard]"
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorGold).Bold(true).Render(prompt))
+		b.WriteString("\n")
+	}
+
+	return b.String()
+}
+
+func (gm *GameModel) renderTopHUD(w int) string {
+	round := gm.Match.CurrentRound
+
+	trumpStr := "DECLARING..."
+	if round.Phase != game.PhaseTrumpSelection {
+		trumpStr = fmt.Sprintf("%s %s", round.Trump.String(), strings.ToUpper(round.Trump.Name()))
+	}
+
+	hakemName := gm.PlayerNames[round.Hakem]
+	if round.Hakem == gm.UserSeat {
+		hakemName = "👑 YOU (Player 0)"
+	} else {
+		hakemName = "👑 " + hakemName
+	}
+
+	left := fmt.Sprintf(" ♠ RANKED 2v2 | HAKEM: %s | HOKM: %s ", hakemName, trumpStr)
+	right := fmt.Sprintf("TRICKS: [YOU: %d/7 | OPP: %d/7] | MATCH: [YOU %d - %d OPP] ",
+		round.TricksWon[0], round.TricksWon[1], gm.Match.MatchScore[0], gm.Match.MatchScore[1])
+
+	return lipgloss.NewStyle().
+		Background(ColorCardBg).
+		Foreground(ColorCyan).
+		Bold(true).
+		Width(w - 4).
+		Render(fmt.Sprintf("%-60s %35s", left, right))
+}
+
+func (gm *GameModel) renderTrumpSelectionStage(w int) string {
+	var b strings.Builder
+	round := gm.Match.CurrentRound
+
+	header := "👑 STAGE 1: TRUMP SELECTION (تعیین حکم)"
+	sub := fmt.Sprintf("Hakem: %s", gm.PlayerNames[round.Hakem])
+
+	banner := lipgloss.NewStyle().
+		Border(lipgloss.DoubleBorder()).
+		BorderForeground(ColorGold).
+		Background(lipgloss.Color("#1B2230")).
+		Foreground(ColorGold).
+		Bold(true).
+		Padding(1, 4).
+		Width(w - 10).
+		Align(lipgloss.Center).
+		Render(fmt.Sprintf("%s\n%s", header, sub))
+
+	b.WriteString(banner)
+	b.WriteString("\n\n")
+
+	if round.Hakem == gm.UserSeat {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorTextLight).Bold(true).
+			Render("  Your initial 5 cards dealt for Trump evaluation:\n\n"))
+
+		// Show 5 dealt cards
+		first5 := round.Hands[gm.UserSeat]
+		var cardBoxes []string
+		for _, c := range first5 {
+			cardBoxes = append(cardBoxes, c.RenderCardBox(false, true))
+		}
+		b.WriteString("  " + lipgloss.JoinHorizontal(lipgloss.Top, cardBoxes...))
+		b.WriteString("\n\n")
+
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorGold).Bold(true).
+			Render("  SELECT THE HOKM (Use ← / → or hotkeys 1-4, then press ENTER):\n\n"))
+
+		suits := []struct {
+			name string
+			icon string
+			col  lipgloss.TerminalColor
+			key  string
+		}{
+			{"SPADES", "♠", lipgloss.Color("#48CAE4"), "[1 / S]"},
+			{"HEARTS", "♥", lipgloss.Color("#FF4D6D"), "[2 / H]"},
+			{"DIAMONDS", "♦", lipgloss.Color("#FF4D6D"), "[3 / D]"},
+			{"CLUBS", "♣", lipgloss.Color("#52B788"), "[4 / C]"},
+		}
+
+		var suitBoxes []string
+		for i, s := range suits {
+			isSelected := (i == gm.SelectedSuitIdx)
+			content := fmt.Sprintf("%s\n%s %s", s.key, s.icon, s.name)
+
+			if isSelected {
+				suitBoxes = append(suitBoxes, SuitSelectBoxActive.Foreground(s.col).Render(content))
+			} else {
+				suitBoxes = append(suitBoxes, SuitSelectBox.Foreground(s.col).Render(content))
+			}
+		}
+
+		b.WriteString("  " + lipgloss.JoinHorizontal(lipgloss.Top, suitBoxes...))
+		b.WriteString("\n\n")
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Italic(true).
+			Render("  Note: Remaining 8 cards will be dealt immediately after Hokm declaration."))
+	} else {
+		botName := gm.PlayerNames[round.Hakem]
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorCyan).Bold(true).
+			Render(fmt.Sprintf("  ⏳ %s is analyzing their 5 cards and deciding the Hokm...\n", botName)))
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).
+			Render("  Please wait while the AI agent computes optimal suit distribution."))
+	}
+
+	return b.String()
+}
+
+func (gm *GameModel) renderNorthPlayer() string {
+	round := gm.Match.CurrentRound
+	name := gm.PlayerNames[game.Player2]
+	cardsRemaining := len(round.Hands[game.Player2])
+
+	status := "Waiting..."
+	if round.CurrentTurn == game.Player2 {
+		status = "⏳ THINKING..."
+	}
+
+	content := fmt.Sprintf(" NORTH: %s (Teammate)  •  Cards: %d  •  Status: %s ", name, cardsRemaining, status)
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(ColorBorder).
+		Background(ColorCardBg).
+		Foreground(ColorCyan).
+		Bold(true).
+		Padding(0, 2).
+		Align(lipgloss.Center).
+		Render(content)
+}
+
+func (gm *GameModel) renderMiddleRow(w int) string {
+	round := gm.Match.CurrentRound
+
+	// 1. West Player Box (Opponent)
+	westName := gm.PlayerNames[game.Player3]
+	westCards := len(round.Hands[game.Player3])
+	westStatus := "Waiting"
+	if round.CurrentTurn == game.Player3 {
+		westStatus = "Thinking ⏳"
+	}
+	westContent := fmt.Sprintf("WEST (Opp)\n%s\nCards: %d\n%s", westName, westCards, westStatus)
+	westBox := SeatBoxStyle.Width(18).Height(9).Foreground(ColorMuted).Render(westContent)
+
+	// 2. Center Felt Trick Carpet (Spacious 54 cols)
+	trick := round.Current
+	northCard := "  [  -  ]  "
+	westCard := "  [  -  ]  "
+	eastCard := "  [  -  ]  "
+	southCard := "  [  -  ]  "
+
+	if trick != nil {
+		if trick.Cards[game.Player2] != nil {
+			northCard = fmt.Sprintf("  [%s]  ", trick.Cards[game.Player2].Styled())
+		}
+		if trick.Cards[game.Player3] != nil {
+			westCard = fmt.Sprintf("  [%s]  ", trick.Cards[game.Player3].Styled())
+		}
+		if trick.Cards[game.Player1] != nil {
+			eastCard = fmt.Sprintf("  [%s]  ", trick.Cards[game.Player1].Styled())
+		}
+		if trick.Cards[game.Player0] != nil {
+			southCard = fmt.Sprintf("  [%s]  ", trick.Cards[game.Player0].Styled())
+		}
+	}
+
+	winnerPrompt := ""
+	if trick != nil && trick.LeadSuit != nil {
+		winnerPrompt = fmt.Sprintf("Winning: %s (%s)", gm.PlayerNames[trick.Winner], trick.WinningCard.Styled())
+	}
+
+	carpetContent := fmt.Sprintf(
+		"                     North (Partner)\n"+
+			"                        %s\n\n"+
+			"    West (Opp)                             East (Opp)\n"+
+			"      %s                                   %s\n\n"+
+			"                        %s\n"+
+			"                      South (You)\n\n"+
+			"             %s",
+		northCard, westCard, eastCard, southCard, winnerPrompt,
+	)
+
+	feltBox := TableFeltStyle.Width(56).Height(9).Render(carpetContent)
+
+	// 3. East Player Box (Opponent)
+	eastName := gm.PlayerNames[game.Player1]
+	eastCards := len(round.Hands[game.Player1])
+	eastStatus := "Waiting"
+	if round.CurrentTurn == game.Player1 {
+		eastStatus = "Thinking ⏳"
+	}
+	eastContent := fmt.Sprintf("EAST (Opp)\n%s\nCards: %d\n%s", eastName, eastCards, eastStatus)
+	eastBox := SeatBoxStyle.Width(18).Height(9).Foreground(ColorMuted).Render(eastContent)
+
+	// 4. Live Trick History Box (Right panel)
+	historyBox := gm.renderLiveTrickHistory()
+
+	return lipgloss.JoinHorizontal(lipgloss.Top, westBox, " ", feltBox, " ", eastBox, " ", historyBox)
+}
+
+func (gm *GameModel) renderLiveTrickHistory() string {
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorGold).Render("TRICK HISTORY (Round)\n"))
+	b.WriteString(lipgloss.NewStyle().Foreground(ColorBorder).Render("───────────────────────────────\n"))
+
+	tricks := gm.Match.CurrentRound.Tricks
+	if len(tricks) == 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Italic(true).
+			Render("No tricks completed yet.\n\n[Trumps in circulation: 13]"))
+		return HistoryBoxStyle.Width(34).Height(9).Render(b.String())
+	}
+
+	start := 0
+	if len(tricks) > 5 {
+		start = len(tricks) - 5
+	}
+
+	for i := start; i < len(tricks); i++ {
+		t := tricks[i]
+		winnerShort := "You"
+		if t.Winner == game.Player1 {
+			winnerShort = "East"
+		} else if t.Winner == game.Player2 {
+			winnerShort = "Partner"
+		} else if t.Winner == game.Player3 {
+			winnerShort = "West"
+		}
+
+		line := fmt.Sprintf("#%d: %-7s with %s\n", i+1, winnerShort, t.WinningCard.Styled())
+		b.WriteString(line)
+	}
+
+	// Trumps remaining tracker
+	trumpsPlayed := 0
+	for _, t := range tricks {
+		for _, c := range t.Cards {
+			if c != nil && c.Suit == gm.Match.CurrentRound.Trump {
+				trumpsPlayed++
+			}
+		}
+	}
+	b.WriteString(fmt.Sprintf("\nTrumps Remaining: %d/13", 13-trumpsPlayed))
+
+	return HistoryBoxStyle.Width(34).Height(9).Render(b.String())
+}
+
+func (gm *GameModel) renderSouthHand() string {
+	var b strings.Builder
+	round := gm.Match.CurrentRound
+
+	isYourTurn := (round.CurrentTurn == gm.UserSeat)
+	turnHeader := "YOUR HAND (Waiting for other players...)"
+	if isYourTurn {
+		turnHeader = "YOUR TURN TO PLAY! [Use ← / → to choose, ENTER to play card]"
+	}
+
+	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(ColorGold)
+	if !isYourTurn {
+		headerStyle = headerStyle.Foreground(ColorMuted)
+	}
+	b.WriteString("  " + headerStyle.Render(turnHeader) + "\n\n")
+
+	hand := round.Hands[gm.UserSeat]
+	legal := round.LegalMoves(gm.UserSeat)
+
+	var cardBoxes []string
+	var selectPointers []string
+
+	for i, c := range hand {
+		isSelected := (i == gm.SelectedCard)
+		isLegal := card.Contains(legal, c)
+
+		if isSelected {
+			selectPointers = append(selectPointers, lipgloss.NewStyle().
+				Foreground(ColorGold).
+				Bold(true).
+				Width(8).
+				Align(lipgloss.Center).
+				Render("▲ SELECT"))
+		} else {
+			selectPointers = append(selectPointers, lipgloss.NewStyle().
+				Width(8).
+				Render("        "))
+		}
+
+		cardBoxes = append(cardBoxes, c.RenderCardBox(isSelected, isLegal))
+	}
+
+	// Join selection pointers above cards
+	b.WriteString("  " + lipgloss.JoinHorizontal(lipgloss.Top, selectPointers...) + "\n")
+	b.WriteString("  " + lipgloss.JoinHorizontal(lipgloss.Top, cardBoxes...) + "\n")
+
+	return b.String()
+}
