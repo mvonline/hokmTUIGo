@@ -175,11 +175,9 @@ func (c Card) RenderMiniCard(selected bool) string {
 func (c Card) RenderCardBox(selected bool, legal bool) string {
 	borderCol := lipgloss.Color("#30363D")
 	textCol := c.Color()
-	bgCol := lipgloss.Color("#161B22")
 
 	if selected {
 		borderCol = lipgloss.Color("#FFE66D") // Gold glow
-		bgCol = lipgloss.Color("#21262D")
 	} else if !legal {
 		borderCol = lipgloss.Color("#21262D")
 		textCol = lipgloss.Color("#484F58") // Dimmed
@@ -189,7 +187,6 @@ func (c Card) RenderCardBox(selected bool, legal bool) string {
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(borderCol).
 		Foreground(textCol).
-		Background(bgCol).
 		Width(7).
 		Height(3).
 		Bold(selected)
@@ -211,11 +208,9 @@ func (c Card) RenderCardBox(selected bool, legal bool) string {
 func (c Card) RenderHandCard(selected bool, legal bool) string {
 	borderCol := lipgloss.Color("#30363D")
 	textCol := c.Color()
-	bgCol := lipgloss.Color("#161B22")
 
 	if selected {
 		borderCol = lipgloss.Color("#FFE66D") // Gold glow
-		bgCol = lipgloss.Color("#2B271A")
 	} else if !legal {
 		borderCol = lipgloss.Color("#21262D")
 		textCol = lipgloss.Color("#484F58") // Dimmed
@@ -225,7 +220,6 @@ func (c Card) RenderHandCard(selected bool, legal bool) string {
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(borderCol).
 		Foreground(textCol).
-		Background(bgCol).
 		Width(4).
 		Height(2).
 		Bold(selected)

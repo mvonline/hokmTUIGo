@@ -16,25 +16,44 @@ import (
 	"github.com/charmbracelet/wish"
 	wishbubbletea "github.com/charmbracelet/wish/bubbletea"
 	wishlogging "github.com/charmbracelet/wish/logging"
+	"github.com/masoud/hokmCLI/ai"
 	"github.com/masoud/hokmCLI/ranking"
 	"github.com/masoud/hokmCLI/tui"
 )
 
 func main() {
 	sshAddr := flag.String("ssh", "", "Start SSH Wish server on specified address, e.g. :2222")
+	modelPath := flag.String("model", "", "trained policy checkpoint to use for bot moves")
 	flag.Parse()
 
 	// Initialize shared Global Leaderboard with baseline bots
 	leaderboard := ranking.NewLeaderboard()
+	var botPolicy ai.InferenceEngine
+	if *modelPath != "" {
+		policy, err := ai.LoadLinearPolicy(*modelPath)
+		if err != nil {
+			log.Fatalf("load trained model: %v", err)
+		}
+		botPolicy = policy
+		log.Printf("Loaded trained policy from %s", *modelPath)
+	}
 
 	if *sshAddr != "" {
-		startSSHServer(*sshAddr, leaderboard)
+		startSSHServer(*sshAddr, leaderboard, botPolicy)
 		return
 	}
 
 	// Default local terminal mode
-	userProfile := leaderboard.RegisterOrGetPlayer("user_masoud", "masoud (You)", ranking.TypeHuman)
+	nickname, err := tui.LoadLocalNickname()
+	if err != nil {
+		log.Printf("could not load local profile: %v", err)
+	}
+	var userProfile *ranking.PlayerProfile
+	if nickname != "" {
+		userProfile = leaderboard.RegisterOrGetPlayer("user_masoud", nickname, ranking.TypeHuman)
+	}
 	model := tui.NewMenuModel(leaderboard, userProfile)
+	model.SetBotPolicy(botPolicy)
 	program := tea.NewProgram(model, tea.WithAltScreen())
 
 	if _, err := program.Run(); err != nil {
@@ -43,7 +62,7 @@ func main() {
 	}
 }
 
-func startSSHServer(addr string, lb *ranking.Leaderboard) {
+func startSSHServer(addr string, lb *ranking.Leaderboard, botPolicy ai.InferenceEngine) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		host = "0.0.0.0"
@@ -59,6 +78,7 @@ func startSSHServer(addr string, lb *ranking.Leaderboard) {
 		profile := lb.RegisterOrGetPlayer(playerID, username, ranking.TypeHuman)
 
 		m := tui.NewMenuModel(lb, profile)
+		m.SetBotPolicy(botPolicy)
 		return m, []tea.ProgramOption{tea.WithAltScreen()}
 	}
 

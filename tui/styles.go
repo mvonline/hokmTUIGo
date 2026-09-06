@@ -34,7 +34,6 @@ var (
 	StatsBox = lipgloss.NewStyle().
 			BorderStyle(lipgloss.RoundedBorder()).
 			BorderForeground(ColorBorder).
-			Background(ColorCardBg).
 			Padding(1, 2).
 			Width(78)
 
@@ -46,25 +45,21 @@ var (
 				Foreground(ColorActive)
 
 	BadgeProvisional = lipgloss.NewStyle().
-				Background(lipgloss.Color("#3D2B1F")).
 				Foreground(ColorGold).
 				Bold(true).
 				Padding(0, 1)
 
 	BadgeEstablished = lipgloss.NewStyle().
-				Background(lipgloss.Color("#16382C")).
 				Foreground(ColorGreen).
 				Bold(true).
 				Padding(0, 1)
 
 	BadgeBot = lipgloss.NewStyle().
-			Background(lipgloss.Color("#2C2245")).
 			Foreground(lipgloss.Color("#BC8CFF")).
 			Bold(true).
 			Padding(0, 1)
 
 	BadgeHuman = lipgloss.NewStyle().
-			Background(lipgloss.Color("#1E3A5F")).
 			Foreground(ColorCyan).
 			Bold(true).
 			Padding(0, 1)
@@ -76,7 +71,6 @@ var (
 	TableContainer = lipgloss.NewStyle().
 			BorderStyle(lipgloss.RoundedBorder()).
 			BorderForeground(ColorBorder).
-			Background(ColorCardBg).
 			Padding(0, 1).
 			Width(78)
 
@@ -84,25 +78,21 @@ var (
 	TableFeltStyle = lipgloss.NewStyle().
 			BorderStyle(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("#1E3A5F")).
-			Background(lipgloss.Color("#0A192F")).
 			Padding(1, 1)
 
 	SeatBoxStyle = lipgloss.NewStyle().
 			BorderStyle(lipgloss.RoundedBorder()).
 			BorderForeground(ColorBorder).
-			Background(ColorCardBg).
 			Padding(0, 1)
 
 	HistoryBoxStyle = lipgloss.NewStyle().
 			BorderStyle(lipgloss.RoundedBorder()).
 			BorderForeground(lipgloss.Color("#30363D")).
-			Background(lipgloss.Color("#10151C")).
 			Padding(0, 1)
 
 	SuitSelectBox = lipgloss.NewStyle().
 			BorderStyle(lipgloss.RoundedBorder()).
 			BorderForeground(ColorBorder).
-			Background(ColorCardBg).
 			Width(16).
 			Height(3).
 			Align(lipgloss.Center)
@@ -110,7 +100,6 @@ var (
 	SuitSelectBoxActive = lipgloss.NewStyle().
 				BorderStyle(lipgloss.RoundedBorder()).
 				BorderForeground(ColorGold).
-				Background(lipgloss.Color("#21262D")).
 				Width(16).
 				Height(3).
 				Align(lipgloss.Center).

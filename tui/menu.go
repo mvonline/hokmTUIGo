@@ -7,6 +7,8 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/masoud/hokmCLI/ai"
+	"github.com/masoud/hokmCLI/pkg/game"
 	"github.com/masoud/hokmCLI/ranking"
 )
 
@@ -19,6 +21,7 @@ const (
 	ViewStats
 	ViewQueue
 	ViewGame
+	ViewNameSetup
 )
 
 type QueueTickMsg struct{}
@@ -35,18 +38,18 @@ type MenuModel struct {
 	Game          *GameModel
 	Width         int
 	Height        int
+	NameInput     string
+	NameError     string
+	Renaming      bool
+	ProfilePath   string
+	BotPolicy     ai.InferenceEngine
 }
 
 func NewMenuModel(lb *ranking.Leaderboard, userProfile *ranking.PlayerProfile) *MenuModel {
 	if lb == nil {
 		lb = ranking.NewLeaderboard()
 	}
-	if userProfile == nil {
-		userProfile = lb.RegisterOrGetPlayer("user_masoud", "masoud (You)", ranking.TypeHuman)
-		userProfile.Rating = ranking.NewCustomRating(28.5, 3.1, 14, 5) // Established Gold player
-	}
-
-	return &MenuModel{
+	m := &MenuModel{
 		State:  ViewMenu,
 		Cursor: 0,
 		MenuItems: []string{
@@ -55,6 +58,7 @@ func NewMenuModel(lb *ranking.Leaderboard, userProfile *ranking.PlayerProfile) *
 			"Global Leaderboard",
 			"Completed Matches & History",
 			"My Career Stats",
+			"Rename Profile",
 			"Match with Bots: [ON]",
 			"Quit Game",
 		},
@@ -64,19 +68,36 @@ func NewMenuModel(lb *ranking.Leaderboard, userProfile *ranking.PlayerProfile) *
 		QueueSeconds:  0,
 		Width:         105,
 		Height:        30,
+		ProfilePath:   defaultProfilePath(),
 	}
+	if userProfile == nil {
+		m.State = ViewNameSetup
+	} else {
+		lb.SetPlayerPresence(userProfile.ID, true, false)
+	}
+	return m
 }
 
 func (m *MenuModel) Init() tea.Cmd {
 	return nil
 }
 
+// SetBotPolicy configures trained-model inference for newly started bot games.
+func (m *MenuModel) SetBotPolicy(policy ai.InferenceEngine) {
+	m.BotPolicy = policy
+}
+
 func (m *MenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if m.State == ViewNameSetup {
+		return m.updateNameSetup(msg)
+	}
+
 	// If currently inside an active card table game, delegate to GameModel
 	if m.State == ViewGame && m.Game != nil {
 		switch msg := msg.(type) {
 		case tea.KeyMsg:
 			if msg.String() == "esc" || msg.String() == "q" || msg.String() == "ctrl+c" {
+				m.Leaderboard.SetPlayerPresence(m.UserProfile.ID, true, false)
 				m.State = ViewMenu
 				return m, nil
 			}
@@ -97,7 +118,9 @@ func (m *MenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Auto-match after 3 seconds in demo queue
 			if m.QueueSeconds >= 3 {
 				m.State = ViewGame
-				m.Game = NewGameModel(m.Leaderboard, m.MatchWithBots)
+				m.Leaderboard.SetPlayerPresence(m.UserProfile.ID, true, true)
+				m.Game = NewGameModelWithPolicy(m.Leaderboard, m.MatchWithBots, m.BotPolicy)
+				m.Game.PlayerNames[game.Player0] = m.UserProfile.Username + " (You)"
 				return m, m.Game.Init()
 			}
 			return m, tea.Tick(time.Second, func(t time.Time) tea.Msg {
@@ -110,6 +133,7 @@ func (m *MenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "ctrl+c", "q", "esc":
 			if m.State == ViewMenu {
+				m.Leaderboard.SetPlayerPresence(m.UserProfile.ID, false, false)
 				return m, tea.Quit
 			}
 			m.State = ViewMenu
@@ -149,7 +173,9 @@ func (m *MenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					})
 				case 1: // Play vs AI Bots
 					m.State = ViewGame
-					m.Game = NewGameModel(m.Leaderboard, true)
+					m.Leaderboard.SetPlayerPresence(m.UserProfile.ID, true, true)
+					m.Game = NewGameModelWithPolicy(m.Leaderboard, true, m.BotPolicy)
+					m.Game.PlayerNames[game.Player0] = m.UserProfile.Username + " (You)"
 					return m, m.Game.Init()
 				case 2: // Global Leaderboard
 					m.State = ViewLeaderboard
@@ -157,14 +183,19 @@ func (m *MenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.State = ViewMatchHistory
 				case 4: // My Stats
 					m.State = ViewStats
-				case 5: // Toggle bots
+				case 5: // Rename profile
+					m.State = ViewNameSetup
+					m.Renaming = true
+					m.NameInput = m.UserProfile.Username
+					m.NameError = ""
+				case 6: // Toggle bots
 					m.MatchWithBots = !m.MatchWithBots
 					if m.MatchWithBots {
 						m.MenuItems[5] = "Match with Bots: [ON]"
 					} else {
 						m.MenuItems[5] = "Match with Bots: [OFF]"
 					}
-				case 6: // Quit
+				case 7: // Quit
 					return m, tea.Quit
 				}
 			case ViewLeaderboard, ViewMatchHistory, ViewStats, ViewQueue:
@@ -177,6 +208,9 @@ func (m *MenuModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *MenuModel) View() string {
+	if m.State == ViewNameSetup {
+		return m.renderNameSetup()
+	}
 	if m.State == ViewGame && m.Game != nil {
 		return m.Game.View()
 	}
@@ -195,6 +229,8 @@ func (m *MenuModel) View() string {
 	switch m.State {
 	case ViewMenu:
 		b.WriteString(m.renderMainMenu())
+		b.WriteString("\n\n")
+		b.WriteString(m.renderArenaActivity())
 	case ViewLeaderboard:
 		b.WriteString(m.renderLeaderboard())
 	case ViewMatchHistory:
@@ -209,6 +245,105 @@ func (m *MenuModel) View() string {
 	b.WriteString(m.renderFooter())
 
 	return b.String()
+}
+
+func (m *MenuModel) updateNameSetup(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.Width, m.Height = msg.Width, msg.Height
+	case tea.KeyMsg:
+		switch msg.String() {
+		case "esc":
+			if m.Renaming {
+				m.State = ViewMenu
+			}
+			return m, nil
+		case "backspace":
+			runes := []rune(m.NameInput)
+			if len(runes) > 0 {
+				m.NameInput = string(runes[:len(runes)-1])
+			}
+		case "ctrl+u":
+			m.NameInput = ""
+		case "enter":
+			nickname := strings.TrimSpace(m.NameInput)
+			if n := len([]rune(nickname)); n < 3 || n > 24 {
+				m.NameError = "Nickname must be 3–24 characters."
+				return m, nil
+			}
+			if err := saveLocalNickname(m.ProfilePath, nickname); err != nil {
+				m.NameError = "Could not save nickname: " + err.Error()
+				return m, nil
+			}
+			m.UserProfile = m.Leaderboard.RegisterOrGetPlayer("user_masoud", nickname, ranking.TypeHuman)
+			m.UserProfile = m.Leaderboard.RenamePlayer(m.UserProfile.ID, nickname)
+			m.Leaderboard.SetPlayerPresence(m.UserProfile.ID, true, false)
+			m.State, m.Renaming, m.NameError = ViewMenu, false, ""
+		case "ctrl+c", "q":
+			if !m.Renaming {
+				return m, tea.Quit
+			}
+		default:
+			if len(msg.Runes) > 0 {
+				candidate := m.NameInput + string(msg.Runes)
+				if len([]rune(candidate)) <= 24 {
+					m.NameInput = candidate
+				}
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m *MenuModel) renderNameSetup() string {
+	title := "WELCOME TO HOKM CLI"
+	help := "Choose a nickname for the leaderboard. You can rename it later from the home menu."
+	if m.Renaming {
+		title = "RENAME PROFILE"
+		help = "Enter saves your new nickname. Esc cancels."
+	}
+	input := m.NameInput + "▏"
+	if m.NameInput == "" {
+		input = "type your nickname…▏"
+	}
+	content := lipgloss.NewStyle().Bold(true).Foreground(ColorCyan).Render(title) + "\n\n" +
+		lipgloss.NewStyle().Foreground(ColorMuted).Render(help) + "\n\n" +
+		lipgloss.NewStyle().Foreground(ColorTextLight).Bold(true).Render("Nickname: "+input) + "\n\n" +
+		lipgloss.NewStyle().Foreground(ColorMuted).Render("[Enter] Save   [Backspace] Delete")
+	if m.NameError != "" {
+		content += "\n\n" + lipgloss.NewStyle().Foreground(ColorRed).Render(m.NameError)
+	}
+	width := m.Width - 4
+	if width < 50 {
+		width = 50
+	}
+	box := TableContainer.Width(width).Padding(1, 2).Render(content)
+	return lipgloss.Place(m.Width, m.Height, lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m *MenuModel) renderArenaActivity() string {
+	activity := m.Leaderboard.Activity()
+	top := m.Leaderboard.GetTop(3)
+	rows := []string{
+		lipgloss.NewStyle().Bold(true).Foreground(ColorCyan).Render("  LIVE ARENA"),
+		fmt.Sprintf("  %s online    %s in matches    %d ranked players",
+			lipgloss.NewStyle().Bold(true).Foreground(ColorGreen).Render(fmt.Sprintf("● %d", activity.Online)),
+			lipgloss.NewStyle().Bold(true).Foreground(ColorGold).Render(fmt.Sprintf("♠ %d", activity.Playing)),
+			activity.Leaderboard,
+		),
+		"",
+		lipgloss.NewStyle().Foreground(ColorMuted).Render("  TOP OF THE LEADERBOARD"),
+	}
+	for i, player := range top {
+		row := lipgloss.JoinHorizontal(lipgloss.Top,
+			lipgloss.NewStyle().Width(6).Align(lipgloss.Left).Render(fmt.Sprintf("  #%d", i+1)),
+			lipgloss.NewStyle().Width(26).Align(lipgloss.Left).Render(player.Username),
+			lipgloss.NewStyle().Foreground(ColorGold).Render(fmt.Sprintf("%d", player.Rating.SkillScore())),
+		)
+		rows = append(rows, row)
+	}
+	rows = append(rows, lipgloss.NewStyle().Foreground(ColorMuted).Render("  Session activity is tracked by this server."))
+	return TableContainer.Width(m.Width - 4).Align(lipgloss.Left).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }
 
 func (m *MenuModel) renderHeader() string {
@@ -273,16 +408,14 @@ func (m *MenuModel) renderMainMenu() string {
 }
 
 func (m *MenuModel) renderLeaderboard() string {
-	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorGold).
-		Render("  GLOBAL 2v2 LEADERBOARD (HUMAN & AI BENCHMARKS)\n"))
-	b.WriteString(lipgloss.NewStyle().Foreground(ColorBorder).
-		Render("  ─────────────────────────────────────────────────────────────────────────\n"))
-
-	header := fmt.Sprintf("  %-4s %-24s %-9s %-12s %-8s %-14s %-7s",
-		"RANK", "PLAYER", "TYPE", "TIER", "SCORE", "CONFIDENCE", "W/L")
-	b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Render(header))
-	b.WriteString("\n")
+	rows := []string{
+		lipgloss.NewStyle().Bold(true).Foreground(ColorGold).
+			Render("  GLOBAL 2v2 LEADERBOARD (HUMAN & AI BENCHMARKS)"),
+		lipgloss.NewStyle().Foreground(ColorBorder).
+			Render("  ─────────────────────────────────────────────────────────────────────────"),
+		lipgloss.NewStyle().Foreground(ColorMuted).
+			Render("  RANK  PLAYER                    TYPE       TIER         SCORE    CONFIDENCE  W/L"),
+	}
 
 	top := m.Leaderboard.GetTop(10)
 	for i, p := range top {
@@ -296,37 +429,52 @@ func (m *MenuModel) renderLeaderboard() string {
 		confStr := fmt.Sprintf("%.0f%%", p.Rating.Confidence()*100)
 		wlStr := fmt.Sprintf("%d-%d", p.Rating.Wins, p.Rating.Losses)
 
-		row := fmt.Sprintf("  %-4s %-24s %-9s %-12s %-8s %-14s %-7s",
-			rankNum, p.Username, typeBadge, p.Rating.Tier(), scoreStr, confStr, wlStr)
+		// Join each visual column instead of fmt width-padding colored strings;
+		// ANSI escape codes in badges otherwise distort terminal alignment.
+		row := lipgloss.JoinHorizontal(lipgloss.Top,
+			lipgloss.NewStyle().Width(6).Align(lipgloss.Left).Render("  "+rankNum),
+			lipgloss.NewStyle().Width(26).Align(lipgloss.Left).Render(p.Username),
+			lipgloss.NewStyle().Width(11).Align(lipgloss.Left).Render(typeBadge),
+			lipgloss.NewStyle().Width(13).Align(lipgloss.Left).Render(p.Rating.Tier()),
+			lipgloss.NewStyle().Width(9).Align(lipgloss.Left).Render(scoreStr),
+			lipgloss.NewStyle().Width(14).Align(lipgloss.Left).Render(confStr),
+			lipgloss.NewStyle().Width(7).Align(lipgloss.Left).Render(wlStr),
+		)
 
 		if p.ID == m.UserProfile.ID {
-			b.WriteString(lipgloss.NewStyle().Foreground(ColorCyan).Bold(true).Render(row))
+			rows = append(rows, lipgloss.NewStyle().Foreground(ColorCyan).Bold(true).Render(row))
 		} else {
-			b.WriteString(row)
+			rows = append(rows, row)
 		}
-		b.WriteString("\n")
 	}
 
-	b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Render("\n  [Press Esc or Enter to return]"))
-	return TableContainer.Width(m.Width - 4).Render(b.String())
+	rows = append(rows, "", lipgloss.NewStyle().Foreground(ColorMuted).Render("  [Press Esc or Enter to return]"))
+	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
+	return TableContainer.Width(m.Width - 4).Align(lipgloss.Left).Render(content)
 }
 
 func (m *MenuModel) renderMatchHistory() string {
-	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ColorGold).
-		Render("  COMPLETED MATCHES & TOURNAMENT HISTORY\n"))
-	b.WriteString(lipgloss.NewStyle().Foreground(ColorBorder).
-		Render("  ─────────────────────────────────────────────────────────────────────────\n"))
-
-	header := fmt.Sprintf("  %-12s %-34s %-8s %-12s %-10s",
-		"DATE/TIME", "TEAMS (You & Partner vs Opponents)", "SCORE", "OUTCOME", "MMR DELTA")
-	b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Render(header))
-	b.WriteString("\n")
+	column := func(width int, value string) string {
+		return lipgloss.NewStyle().Width(width).Align(lipgloss.Left).Render(value)
+	}
+	rows := []string{
+		lipgloss.NewStyle().Bold(true).Foreground(ColorGold).
+			Render("  COMPLETED MATCHES & TOURNAMENT HISTORY"),
+		lipgloss.NewStyle().Foreground(ColorBorder).
+			Render("  ─────────────────────────────────────────────────────────────────────────"),
+		lipgloss.JoinHorizontal(lipgloss.Top,
+			column(14, "  DATE/TIME"),
+			column(36, "TEAMS (You & Partner vs Opponents)"),
+			column(10, "SCORE"),
+			column(12, "OUTCOME"),
+			column(10, "MMR DELTA"),
+		),
+	}
 
 	history := m.Leaderboard.GetMatchHistory()
 	if len(history) == 0 {
-		b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Italic(true).
-			Render("  No completed matches recorded yet.\n"))
+		rows = append(rows, lipgloss.NewStyle().Foreground(ColorMuted).Italic(true).
+			Render("  No completed matches recorded yet."))
 	} else {
 		for _, h := range history {
 			timeStr := h.PlayedAt.Format("15:04:05")
@@ -347,14 +495,18 @@ func (m *MenuModel) renderMatchHistory() string {
 			}
 
 			deltaStr := fmt.Sprintf("%+d pts", h.RatingDelta)
-			row := fmt.Sprintf("  %-12s %-34s %-8s %-12s %-10s",
-				timeStr, teamsStr, scoreStr, resStyle.Render(resultStr), deltaStr)
-			b.WriteString(row + "\n")
+			rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top,
+				column(14, "  "+timeStr),
+				column(36, teamsStr),
+				column(10, scoreStr),
+				column(12, resStyle.Render(resultStr)),
+				column(10, deltaStr),
+			))
 		}
 	}
 
-	b.WriteString(lipgloss.NewStyle().Foreground(ColorMuted).Render("\n  [Press Esc or Enter to return]"))
-	return TableContainer.Width(m.Width - 4).Render(b.String())
+	rows = append(rows, "", lipgloss.NewStyle().Foreground(ColorMuted).Render("  [Press Esc or Enter to return]"))
+	return TableContainer.Width(m.Width - 4).Align(lipgloss.Left).Render(lipgloss.JoinVertical(lipgloss.Left, rows...))
 }
 
 func (m *MenuModel) renderDetailedStats() string {

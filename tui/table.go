@@ -28,6 +28,7 @@ type TrumpDeclaredMsg struct {
 type GameModel struct {
 	Match            *game.Match
 	AIEngine         *ai.ISMCTSEngine
+	BotPolicy        ai.InferenceEngine
 	Leaderboard      *ranking.Leaderboard
 	UserSeat         game.PlayerID
 	SelectedCard     int
@@ -44,10 +45,15 @@ type GameModel struct {
 }
 
 func NewGameModel(lb *ranking.Leaderboard, matchWithBots bool) *GameModel {
+	return NewGameModelWithPolicy(lb, matchWithBots, nil)
+}
+
+func NewGameModelWithPolicy(lb *ranking.Leaderboard, matchWithBots bool, policy ai.InferenceEngine) *GameModel {
 	match := game.NewMatch(7)
 	gm := &GameModel{
 		Match:           match,
 		AIEngine:        ai.NewISMCTSEngine(160, nil),
+		BotPolicy:       policy,
 		Leaderboard:     lb,
 		UserSeat:        game.Player0,
 		SelectedCard:    0,
@@ -254,7 +260,17 @@ func (gm *GameModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		currentTurn := gm.Match.CurrentRound.CurrentTurn
 		if currentTurn != gm.UserSeat {
-			chosen := gm.AIEngine.SelectMove(gm.Match.CurrentRound, gm.Match.MatchScore)
+			chosen := card.Card{}
+			if gm.BotPolicy != nil {
+				var err error
+				chosen, err = ai.SelectPolicyMove(gm.BotPolicy, gm.Match.CurrentRound, gm.Match.MatchScore)
+				if err != nil {
+					gm.StatusMsg = "Model inference failed; using MCTS fallback."
+					chosen = gm.AIEngine.SelectMove(gm.Match.CurrentRound, gm.Match.MatchScore)
+				}
+			} else {
+				chosen = gm.AIEngine.SelectMove(gm.Match.CurrentRound, gm.Match.MatchScore)
+			}
 			completedBefore := len(gm.Match.CurrentRound.Tricks)
 			_ = gm.Match.CurrentRound.PlayCard(currentTurn, chosen)
 			gm.StatusMsg = fmt.Sprintf("%s played %s", gm.PlayerNames[currentTurn], chosen.Styled())
@@ -396,18 +412,9 @@ func (gm *GameModel) View() string {
 	return gm.renderGameCanvas(b.String(), viewportWidth, viewportHeight)
 }
 
-// renderGameCanvas paints every cell in the current viewport. The table is
-// then placed in the middle of that canvas, so its dark background never ends
-// abruptly around the game content.
+// renderGameCanvas centers the board without applying a terminal background.
 func (gm *GameModel) renderGameCanvas(board string, width, height int) string {
-	return lipgloss.Place(
-		width,
-		height,
-		lipgloss.Center,
-		lipgloss.Center,
-		board,
-		lipgloss.WithWhitespaceBackground(ColorBgDark),
-	)
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, board)
 }
 
 func (gm *GameModel) renderCompactBoard(width int) string {
@@ -504,7 +511,6 @@ func (gm *GameModel) renderTopHUD(w int) string {
 		round.TricksWon[0], round.TricksWon[1], gm.Match.MatchScore[0], gm.Match.MatchScore[1])
 
 	bar := lipgloss.NewStyle().
-		Background(ColorCardBg).
 		Foreground(ColorCyan).
 		Bold(true).
 		Width(hudWidth).
@@ -523,7 +529,6 @@ func (gm *GameModel) renderTrumpSelectionStage(w int) string {
 	banner := lipgloss.NewStyle().
 		Border(lipgloss.DoubleBorder()).
 		BorderForeground(ColorGold).
-		Background(lipgloss.Color("#1B2230")).
 		Foreground(ColorGold).
 		Bold(true).
 		Padding(1, 2).
@@ -610,7 +615,6 @@ func (gm *GameModel) renderNorthPlayer() string {
 	northBox := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(ColorBorder).
-		Background(ColorCardBg).
 		Foreground(ColorCyan).
 		Bold(true).
 		Padding(0, 1).
@@ -756,7 +760,6 @@ func (gm *GameModel) renderCompactHistoryBar(boxWidth int) string {
 	return lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(ColorBorder).
-		Background(ColorCardBg).
 		Foreground(ColorCyan).
 		Width(boxWidth).
 		Render(line)

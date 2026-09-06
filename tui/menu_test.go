@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,6 +24,9 @@ func TestMenuNavigationAndRendering(t *testing.T) {
 	}
 	if !strings.Contains(viewStr, "Confidence Meter") {
 		t.Errorf("View missing confidence meter")
+	}
+	if !strings.Contains(viewStr, "LIVE ARENA") || !strings.Contains(viewStr, "TOP OF THE LEADERBOARD") {
+		t.Errorf("View missing live arena activity section")
 	}
 
 	// Test cursor movement down
@@ -71,6 +76,25 @@ func TestMenuNavigationAndRendering(t *testing.T) {
 	_, cmdQ := menu.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
 	if cmdQ == nil {
 		t.Errorf("Expected q on main menu to return tea.Quit command")
+	}
+}
+
+func TestNicknameSetupAndRename(t *testing.T) {
+	lb := ranking.NewLeaderboard()
+	menu := NewMenuModel(lb, nil)
+	menu.ProfilePath = filepath.Join(t.TempDir(), "profile.json")
+	if menu.State != ViewNameSetup {
+		t.Fatalf("expected nickname setup on first run")
+	}
+
+	_, _ = menu.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Ava")})
+	_, _ = menu.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if menu.State != ViewMenu || menu.UserProfile == nil || menu.UserProfile.Username != "Ava" {
+		t.Fatalf("nickname was not saved into the menu profile")
+	}
+	data, err := os.ReadFile(menu.ProfilePath)
+	if err != nil || !strings.Contains(string(data), "Ava") {
+		t.Fatalf("nickname was not persisted to the selected profile path: %v", err)
 	}
 }
 

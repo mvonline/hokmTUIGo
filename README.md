@@ -10,7 +10,7 @@ An SSH-based, competitive 2v2 **Hokm** (Persian Trick-Taking Card Game) client a
 - **Belief State Representation (`BeliefState`)**: Models the imperfect information view of each agent, tracking visible cards, cards played across past and current tricks, remaining trumps in circulation, partner signals, and an opponent void matrix ($4 \times 4$ tracking suits players failed to follow).
 - **Information Set Determinization (`Determinizer`)**: Samples plausible hidden distributions of cards among other players respecting card counts and demonstrated void constraints.
 - **IS-MCTS Decision Loop (`ISMCTSEngine`)**: Monte Carlo Tree Search across sampled worlds with UCB1 exploration and robust child selection.
-- **Reinforcement Learning Feature Representation**: A 336-dimensional state vector ready for DQN, PPO, or Actor-Critic inference via the `InferenceEngine` interface.
+- **Reinforcement Learning**: A 336-dimensional observation encoder plus a legal-action-masked, shared actor-critic policy for headless self-play training.
 - **Adaptive Strategic Heuristics**:
   - *Trump Bleeding / Drawing*: Pulling enemy trumps early when holding trump dominance.
   - *Partner Protection*: Holding back high cards and discarding low trash when partner's lead or trick-winning card is secure.
@@ -27,9 +27,15 @@ An SSH-based, competitive 2v2 **Hokm** (Persian Trick-Taking Card Game) client a
   - `Global Leaderboard`: Live rankings benchmarked against AI agents (`RL-Agent-v2 (PPO)`, `ISMCTS-Hard`, `CardCounter-v1`).
 
 ### 3. Terminal UI & SSH Server (`tui/menu.go`, `cmd/hokm/main.go`)
-- **Main Dashboard**: Sleek dark aesthetic with neon accents, dynamic player card, navigation menu, and bot matchmaking toggles.
+- **Main Dashboard**: Sleek dark aesthetic with neon accents, dynamic player card, navigation menu, bot matchmaking toggles, live session activity, and a top-three leaderboard preview.
 - **Card Table View**: 4-seat layout (North, East, West, South) with interactive trick carpet, trump indicator, real-time trick score, and colored card glyphs (`♠`, `♥`, `♦`, `♣`).
 - **Dual Mode**: Can be played locally in the terminal or served over SSH using Charm Wish (`ssh user@your-host -p 2222`).
+
+### 4. Headless Self-Play Training (`cmd/train`, `ai/rl.go`)
+- **Fast simulation**: Plays complete Hokm hands without Bubble Tea or terminal rendering.
+- **Team learning**: One shared policy acts from each seat's own private hand plus public information; each action receives its team's final result as reward.
+- **Safe action selection**: The policy is always masked to legal cards.
+- **Checkpointing**: Training writes a JSON model that can be resumed in a later run and loaded by bots with `--model`.
 
 ---
 
@@ -48,6 +54,46 @@ Then connect from any terminal without installing anything:
 ```bash
 ssh localhost -p 2222
 ```
+
+### Train with Headless Self-Play
+
+Start with a short run to verify your machine and create a checkpoint:
+
+```bash
+go run ./cmd/train --games 10000 --workers 4 --batch-size 256 --progress-every 1000 --model models/hokm-linear.json
+```
+
+Run one million complete self-play hands. Increase `--workers` up to the number of CPU cores available to the process:
+
+```bash
+go run ./cmd/train --games 1000000 --workers 12 --batch-size 512 --progress-every 10000 --model models/hokm-linear.json
+```
+
+Resume from an existing checkpoint:
+
+```bash
+go run ./cmd/train --games 1000000 --workers 12 --resume models/hokm-linear.json --model models/hokm-linear.json
+```
+
+### Play Against a Trained Policy
+
+Load a checkpoint for bot turns in the local client or SSH server:
+
+```bash
+go run ./cmd/hokm --model models/hokm-linear.json
+```
+
+The trained model selects the highest-probability legal card. If inference fails, the bot safely falls back to the existing MCTS player.
+
+### Evaluate a Checkpoint Against MCTS
+
+Evaluate the trained policy as the South/North team against the existing MCTS bot as East/West:
+
+```bash
+go run ./cmd/eval --model models/hokm-linear.json --games 10000 --mcts-iterations 160
+```
+
+The current trainer uses a compact linear actor-critic baseline. Use this evaluation before replacing the MCTS baseline in competitive play.
 
 ### Running Tests
 ```bash

@@ -11,8 +11,8 @@ import (
 // Default TrueSkill hyperparameters
 const (
 	DefaultMu    = 25.0
-	DefaultSigma = 25.0 / 3.0 // ~8.333
-	Beta         = DefaultSigma / 2.0 // ~4.167
+	DefaultSigma = 25.0 / 3.0           // ~8.333
+	Beta         = DefaultSigma / 2.0   // ~4.167
 	Tau          = DefaultSigma / 100.0 // ~0.0833
 	BaseDisplay  = 1000.0
 	ScaleDisplay = 50.0
@@ -279,16 +279,53 @@ type Leaderboard struct {
 	mu      sync.RWMutex
 	players map[string]*PlayerProfile
 	history []MatchHistoryRecord
+	online  map[string]bool
+	playing map[string]bool
+}
+
+// ActivityStats represents process-local session activity. It deliberately
+// does not count seeded bots as online players.
+type ActivityStats struct {
+	Online      int
+	Playing     int
+	Leaderboard int
 }
 
 func NewLeaderboard() *Leaderboard {
 	lb := &Leaderboard{
 		players: make(map[string]*PlayerProfile),
 		history: make([]MatchHistoryRecord, 0),
+		online:  make(map[string]bool),
+		playing: make(map[string]bool),
 	}
 	lb.seedBaselineBots()
 	lb.seedBaselineHistory()
 	return lb
+}
+
+// SetPlayerPresence records whether a connected human is browsing or playing.
+// Presence is scoped to this server process; a distributed server would back
+// this with a shared session store.
+func (lb *Leaderboard) SetPlayerPresence(id string, online, playing bool) {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	if !online {
+		delete(lb.online, id)
+		delete(lb.playing, id)
+		return
+	}
+	lb.online[id] = true
+	if playing {
+		lb.playing[id] = true
+	} else {
+		delete(lb.playing, id)
+	}
+}
+
+func (lb *Leaderboard) Activity() ActivityStats {
+	lb.mu.RLock()
+	defer lb.mu.RUnlock()
+	return ActivityStats{Online: len(lb.online), Playing: len(lb.playing), Leaderboard: len(lb.players)}
 }
 
 func (lb *Leaderboard) seedBaselineHistory() {
@@ -381,6 +418,16 @@ func (lb *Leaderboard) RegisterOrGetPlayer(id, username string, pType PlayerType
 	}
 	lb.players[id] = p
 	return p
+}
+
+func (lb *Leaderboard) RenamePlayer(id, username string) *PlayerProfile {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+	if player := lb.players[id]; player != nil {
+		player.Username = username
+		return player
+	}
+	return nil
 }
 
 // GetTop returns sorted leaderboard list of profiles by conservative rating descending.

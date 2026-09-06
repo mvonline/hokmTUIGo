@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/masoud/hokmCLI/pkg/card"
@@ -25,6 +26,65 @@ func TestBeliefStateFeatureEncoding(t *testing.T) {
 	// Score features check
 	if features[334] != float32(2.0)/7.0 {
 		t.Errorf("Expected match score team0 feature 2/7, got %f", features[334])
+	}
+}
+
+func TestSelfPlayTrainerProducesReusablePolicy(t *testing.T) {
+	policy := NewLinearPolicy()
+	cfg := DefaultTrainConfig()
+	cfg.Games = 8
+	cfg.Workers = 2
+	cfg.BatchSize = 4
+	cfg.ProgressEvery = 4
+	cfg.Seed = 42
+
+	if err := TrainSelfPlay(policy, cfg, nil); err != nil {
+		t.Fatalf("self-play training failed: %v", err)
+	}
+
+	nonZero := false
+	for _, weight := range policy.PolicyWeights {
+		if weight != 0 {
+			nonZero = true
+			break
+		}
+	}
+	if !nonZero {
+		t.Fatal("training did not update policy weights")
+	}
+
+	path := filepath.Join(t.TempDir(), "policy.json")
+	if err := SaveLinearPolicy(path, policy); err != nil {
+		t.Fatalf("save policy: %v", err)
+	}
+	loaded, err := LoadLinearPolicy(path)
+	if err != nil {
+		t.Fatalf("load policy: %v", err)
+	}
+	if len(loaded.PolicyWeights) != FeatureVectorSize*52 {
+		t.Fatalf("loaded policy has %d weights", len(loaded.PolicyWeights))
+	}
+}
+
+func TestSelectPolicyMoveUsesHighestProbabilityLegalCard(t *testing.T) {
+	hands := game.DealRandomHands()
+	round := game.NewRound(game.Player0, card.Spades, hands)
+	legal := round.LegalMoves(game.Player0)
+	if len(legal) < 2 {
+		t.Fatal("expected at least two opening legal moves")
+	}
+	policy := NewLinearPolicy()
+	preferred := legal[1]
+	// The preferred card is in the acting player's hand, so this active hand
+	// feature gives its policy logit a deterministic advantage.
+	policy.PolicyWeights[preferred.ID()*FeatureVectorSize+preferred.ID()] = 10
+
+	chosen, err := SelectPolicyMove(policy, round, [2]int{})
+	if err != nil {
+		t.Fatalf("policy move: %v", err)
+	}
+	if chosen != preferred {
+		t.Fatalf("expected %s, got %s", preferred, chosen)
 	}
 }
 
