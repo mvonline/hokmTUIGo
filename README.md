@@ -117,6 +117,12 @@ go run ./cmd/eval --model models/hokm-linear.json --games 10000 --mcts-iteration
 
 The current trainer uses a compact linear actor-critic baseline. Use this evaluation before replacing the MCTS baseline in competitive play.
 
+### Scheduled RL Improvement
+
+`.github/workflows/rl-self-play.yml` runs every six hours (at minute 17 UTC) and can also be started manually from the GitHub Actions tab. Each run resumes `models/hokm-linear.json`, trains a candidate, evaluates the candidate and accepted checkpoint against the same seeded MCTS benchmark, and commits the candidate only if it does not regress.
+
+The workflow needs the repository setting **Actions → General → Workflow permissions → Read and write permissions** so its `GITHUB_TOKEN` can commit an accepted checkpoint. Scheduled GitHub workflows run from the default branch and can occasionally be delayed during high platform load.
+
 ### Running Tests
 ```bash
 go test -v ./...

@@ -1,0 +1,119 @@
+name: RL self-play improvement
+
+on:
+  schedule:
+    # Every six hours, offset from the top of the hour to reduce queue delays.
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      training_games:
+        description: "Complete self-play hands for this training batch"
+        required: false
+        default: "25000"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rl-self-play
+  cancel-in-progress: false
+
+env:
+  MODEL: models/hokm-linear.json
+  CANDIDATE: models/hokm-linear.candidate.json
+  TRAINING_GAMES: ${{ inputs.training_games || '25000' }}
+  EVALUATION_GAMES: "400"
+  MCTS_ITERATIONS: "80"
+
+jobs:
+  train-and-evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out the current accepted model
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test the engine
+        run: go test ./...
+
+      - name: Train a candidate from the accepted checkpoint
+        shell: bash
+        run: |
+          mkdir -p models
+          if [[ -f "$MODEL" ]]; then
+            cp "$MODEL" /tmp/accepted-model.json
+            go run ./cmd/train \
+              --games "$TRAINING_GAMES" \
+              --workers 4 \
+              --batch-size 256 \
+              --progress-every 1000 \
+              --resume /tmp/accepted-model.json \
+              --model "$CANDIDATE"
+          else
+            go run ./cmd/train \
+              --games "$TRAINING_GAMES" \
+              --workers 4 \
+              --batch-size 256 \
+              --progress-every 1000 \
+              --model "$CANDIDATE"
+          fi
+
+      - name: Evaluate candidate and accepted model
+        id: evaluate
+        shell: bash
+        run: |
+          candidate=$(go run ./cmd/eval --model "$CANDIDATE" --games "$EVALUATION_GAMES" --mcts-iterations "$MCTS_ITERATIONS" --seed 7331 --json)
+          echo "$candidate" | tee candidate-evaluation.json
+          candidate_rate=$(echo "$candidate" | jq -r '.policy_win_rate')
+          echo "candidate_rate=$candidate_rate" >> "$GITHUB_OUTPUT"
+
+          if [[ -f /tmp/accepted-model.json ]]; then
+            accepted=$(go run ./cmd/eval --model /tmp/accepted-model.json --games "$EVALUATION_GAMES" --mcts-iterations "$MCTS_ITERATIONS" --seed 7331 --json)
+            echo "$accepted" | tee accepted-evaluation.json
+            accepted_rate=$(echo "$accepted" | jq -r '.policy_win_rate')
+          else
+            accepted_rate=0
+            echo '{"games":0,"policy_win_rate":0}' | tee accepted-evaluation.json
+          fi
+          echo "accepted_rate=$accepted_rate" >> "$GITHUB_OUTPUT"
+
+      - name: Accept only a non-regressing candidate
+        id: accept
+        shell: bash
+        run: |
+          if awk "BEGIN { exit !(${{ steps.evaluate.outputs.candidate_rate }} >= ${{ steps.evaluate.outputs.accepted_rate }}) }"; then
+            mv "$CANDIDATE" "$MODEL"
+            echo "accepted=true" >> "$GITHUB_OUTPUT"
+            echo "Accepted candidate: ${{ steps.evaluate.outputs.candidate_rate }}% vs ${{ steps.evaluate.outputs.accepted_rate }}%." >> "$GITHUB_STEP_SUMMARY"
+          else
+            rm -f "$CANDIDATE"
+            echo "accepted=false" >> "$GITHUB_OUTPUT"
+            echo "Rejected candidate: ${{ steps.evaluate.outputs.candidate_rate }}% vs ${{ steps.evaluate.outputs.accepted_rate }}%." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Commit an accepted checkpoint
+        if: steps.accept.outputs.accepted == 'true'
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$MODEL"
+          if ! git diff --cached --quiet; then
+            git commit -m "train: accept scheduled RL self-play checkpoint"
+            git push
+          fi
+
+      - name: Upload evaluation reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: rl-evaluation-${{ github.run_id }}
+          path: "*-evaluation.json"
+          if-no-files-found: error

@@ -3,6 +3,7 @@ package game
 import (
 	"errors"
 	"fmt"
+	"math/rand"
 
 	"github.com/masoud/hokmCLI/pkg/card"
 )
@@ -35,14 +36,14 @@ func (p PlayerID) Team() int {
 
 // Trick represents a single 4-card trick in Hokm.
 type Trick struct {
-	Leader        PlayerID
-	Cards         [4]*card.Card
-	Order         []PlayerID
-	LeadSuit      *card.Suit
-	Winner        PlayerID
-	WinningCard   card.Card
-	IsComplete    bool
-	TrumpSuit     card.Suit
+	Leader      PlayerID
+	Cards       [4]*card.Card
+	Order       []PlayerID
+	LeadSuit    *card.Suit
+	Winner      PlayerID
+	WinningCard card.Card
+	IsComplete  bool
+	TrumpSuit   card.Suit
 }
 
 func NewTrick(leader PlayerID, trump card.Suit) *Trick {
@@ -151,7 +152,18 @@ func NewRound(hakem PlayerID, trump card.Suit, hands [4][]card.Card) *Round {
 func NewRoundWithInitial5(hakem PlayerID) *Round {
 	deck := card.NewDeck()
 	deck.Shuffle()
+	return newRoundWithInitialDeck(hakem, deck)
+}
 
+// NewRoundWithInitial5Seeded creates a reproducible deal for benchmarks and
+// evaluation. Normal gameplay should continue to use NewRoundWithInitial5.
+func NewRoundWithInitial5Seeded(hakem PlayerID, rng *rand.Rand) *Round {
+	deck := card.NewDeck()
+	rng.Shuffle(len(deck), func(i, j int) { deck[i], deck[j] = deck[j], deck[i] })
+	return newRoundWithInitialDeck(hakem, deck)
+}
+
+func newRoundWithInitialDeck(hakem PlayerID, deck card.Deck) *Round {
 	round := &Round{
 		Phase:       PhaseTrumpSelection,
 		Hakem:       hakem,

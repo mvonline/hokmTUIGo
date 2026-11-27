@@ -272,9 +272,13 @@ type Determinizer struct {
 }
 
 func NewDeterminizer() *Determinizer {
-	return &Determinizer{
-		rng: rand.New(rand.NewSource(time.Now().UnixNano())),
-	}
+	return NewDeterminizerSeeded(time.Now().UnixNano())
+}
+
+// NewDeterminizerSeeded creates reproducible information-set samples for
+// benchmarks. Gameplay should normally use NewDeterminizer.
+func NewDeterminizerSeeded(seed int64) *Determinizer {
+	return &Determinizer{rng: rand.New(rand.NewSource(seed))}
 }
 
 // Determinize assigns unseen cards to players 0..3 without violating void constraints.
@@ -377,6 +381,16 @@ type ISMCTSEngine struct {
 }
 
 func NewISMCTSEngine(iterations int, inference InferenceEngine) *ISMCTSEngine {
+	return newISMCTSEngine(iterations, inference, NewDeterminizer())
+}
+
+// NewISMCTSEngineSeeded is used by deterministic evaluations so candidate and
+// baseline policy runs face identical determinized MCTS worlds.
+func NewISMCTSEngineSeeded(iterations int, inference InferenceEngine, seed int64) *ISMCTSEngine {
+	return newISMCTSEngine(iterations, inference, NewDeterminizerSeeded(seed))
+}
+
+func newISMCTSEngine(iterations int, inference InferenceEngine, determinizer *Determinizer) *ISMCTSEngine {
 	if iterations <= 0 {
 		iterations = 180
 	}
@@ -386,7 +400,7 @@ func NewISMCTSEngine(iterations int, inference InferenceEngine) *ISMCTSEngine {
 	return &ISMCTSEngine{
 		Iterations:   iterations,
 		ExplorationC: 1.414,
-		Determinizer: NewDeterminizer(),
+		Determinizer: determinizer,
 		Inference:    inference,
 	}
 }
